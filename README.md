@@ -15,20 +15,22 @@ This README is written for the engineer running it. It says what every script do
 | Graph modules | Installed for the current user on first run. |
 | ExchangeOnlineManagement | 3.7.2 or later. The Exchange, Security and Purview menus install or update it. |
 | SharePoint Online module | Windows only. The SharePoint menu installs it through Windows PowerShell 5.1 and imports it with `-UseWindowsPowerShell`. On macOS/Linux the SharePoint scripts other than Site-Groups will not run. |
-| Licences | See the licence table below. Nothing in the scripts checks licences except the menu's P2 prompt and Web-Filtering. |
+| Licences | See the licence table below. Before Security Groups, Device Groups and Conditional Access the menu reads the tenant's licence service plans and warns if Entra ID P1 is missing. Web-Filtering does its own check. Nothing else checks licences. |
 
 ### Licences each part needs
 
 | Feature | Licence | Scripts affected |
 |---|---|---|
-| Dynamic membership groups | Entra ID **P1** (the menu wrongly says P2; see Known issues) | Security-Groups, Device-Groups |
+| Dynamic membership groups | Entra ID P1 | Security-Groups, Device-Groups |
 | Conditional Access | Entra ID P1 (included in Business Premium) | CA-Policies |
 | Risk-based CA (user/sign-in risk) | Entra ID **P2** | CA policies C001, C004, C005 |
 | Intune | Intune Plan 1 (in Business Premium / E3 / E5) | All Intune scripts |
 | Safe Attachments, Safe Links, anti-phishing impersonation | Defender for Office 365 P1 or P2 | Security 2 and 3 |
 | EDR policy, web content filtering | Defender for Endpoint (Business or P2) plus the Intune connector | Configuration-Policies (EDR), Web-Filtering |
 
-Business Basic and Business Standard have no Entra P1. On those tenants the three dynamic security groups fail to create, the menu then never marks Security Groups as complete, and most other options stay locked.
+Business Basic and Business Standard have no Entra P1. On those tenants the menu stops before Security Groups, Device Groups and Conditional Access and offers: buy P1, run anyway (the dynamic groups and CA policies will fail), or cancel. Without P1 the menu never marks Security Groups as complete, so most other options stay locked.
+
+The check looks for the `AAD_PREMIUM` (P1) and `AAD_PREMIUM_P2` (P2) service plans in any active or grace-period subscription, so it works whatever the product is called. Without P2, Conditional Access warns that C001, C004 and C005 need it.
 
 ---
 
@@ -42,12 +44,17 @@ pwsh -File Main-Menu.ps1
 
 What happens when it starts:
 
-1. **Self-update.** It compares its version with `Main-Menu.ps1` on GitHub `main`. If GitHub is newer it overwrites the local file and relaunches.
-2. **Modules.** It installs and imports `Microsoft.Graph.Authentication` and `Microsoft.Graph.Identity.DirectoryManagement`.
-3. **Saved progress.** If `$env:TEMP\M365AutomationState.json` is under 24 hours old it loads the progress flags. It does not reconnect you.
-4. **Menu.** Until you connect, only **8 Connect** and **0 Exit** are shown.
+1. **Run log.** It starts this session's run log (see below).
+2. **Self-update.** It compares its version with `Main-Menu.ps1` on GitHub `main`. If GitHub is newer it overwrites the local file and relaunches.
+3. **Modules.** It installs and imports `Microsoft.Graph.Authentication` and `Microsoft.Graph.Identity.DirectoryManagement`.
+4. **Saved progress.** If `$env:TEMP\M365AutomationState.json` is under 24 hours old it loads the progress flags. It does not reconnect you.
+5. **Menu.** Until you connect, only **8 Connect** and **0 Exit** are shown.
 
 Every sub-script is downloaded from GitHub `main` when you pick it and cached for the session. Local copies of the sub-scripts are never run by the menu. After a script is changed on GitHub, press **9** (clears the cache and the saved progress file) or restart the menu.
+
+### Run log
+
+Every menu session writes one log file to `Documents\M365-Tenant-Baseline-Logs\Baseline-<date>-<time>.log`, for audit and documentation. One line per event: menu version and source, engineer and machine (Started), tenant and account (Connected), each script run (Running, then Finished or Failed), scripts skipped or run without Entra P1 (Skipped, Warning), and Ended. It never records screen output, because Admin-Creation prints passwords. The script's own summary on screen says what it changed; the log says what ran, when, by whom and against which tenant.
 
 ### Main menu
 
@@ -74,8 +81,8 @@ The menu decides "done" by looking for objects by name in the tenant, not by rem
 | Option | Unlocked when |
 |---|---|
 | Entra 2 CA, 3 Admin, 4 Users, Intune 7 App Protection, Exchange 2 Archive, Exchange 3 Distribution Lists | All four groups exist: NoMFA Exclusion Group, BITS Admin Users, SSPR Eligible Users, Helpdesk Operator Group |
-| Entra 5 Password Policies | At least 2 of the 4 BITS-Admin accounts exist |
-| Entra 6 Auth Methods | At least one CA policy is **On** (report-only does not count) and its name contains BITS, Admin or MFA, or it was created in the last 30 days |
+| Entra 5 Password Policies | All four BITS-Admin accounts exist (department `BITS Admin`) |
+| Entra 6 Auth Methods | At least one CA policy named like the script's (`C001 - ...` to `C012 - ...`) exists and is On or report-only |
 | Intune 2, 3, 5, 6 | All seven device groups exist (UAT Device Group is not checked) |
 | Intune 4 | Device groups and at least 2 compliance policies exist |
 
@@ -91,10 +98,10 @@ Do these in order. Each step says what the script changes so you know what you a
 |---|---|---|---|
 | 1 | 8 | Connect | Sign in as Global Admin. |
 | 2 | Entra 1 | Security Groups | Wait 5–10 minutes for dynamic membership. |
-| 3 | Entra 3 | Admin Accounts | **Save the passwords it prints. They are shown once.** This also puts BG02 in the NoMFA group, which CA needs. Register a FIDO2 key on BG01 and BG02 now (see Break-glass accounts). |
-| 4 | Entra 2 | Conditional Access | At the first prompt choose **2**. Pressing Enter (1) only compares and creates nothing. Security Defaults gets turned off here, so plan step 5. |
+| 3 | Entra 3 | Admin Accounts | **Save the passwords it prints. They are shown once.** This also puts BG02 in the NoMFA group, which CA needs. Register passkeys on BG01 and BG02 now (see Break-glass accounts). |
+| 4 | Entra 2 | Conditional Access | At the first prompt choose **2**. Pressing Enter (1) only compares and creates nothing. Security Defaults is turned off when you confirm the policies, so plan step 5. |
 | 5 | — | Review and switch on CA | All blocking policies are created report-only. Nothing enforces MFA until you switch at least C002 on. Do that as soon as the report-only results look right. |
-| 6 | Entra 6 | Authentication Methods | Unlocks only after a CA policy is On. |
+| 6 | Entra 6 | Authentication Methods | Unlocks once the CA policies exist, report-only included. |
 | 7 | Entra 5 | Password Policies | Sets passwords to never expire on the default domain. SSPR is manual. |
 | 8 | Entra 4 | User Creation | Separate tool (see below). Any time after step 2. |
 | 9 | Intune 1 | Device Groups | Autopilot devices need group tag `WIN-AP-Corp`. |
@@ -103,7 +110,7 @@ Do these in order. Each step says what the script changes so you know what you a
 | 12 | Intune 6 | Winget Auto Update | Add the app blacklist by hand afterwards. |
 | 13 | Intune 7 | App Protection | Fill the `CA-BYOD-Mobile` group before switching C009 on. |
 | 14 | Exchange 1–3 | Shared mailboxes, archive, distribution lists | Run Archive after user mailboxes exist and are licensed. |
-| 15 | Security 2, 3 | Safe Attachments/Links, Anti-Phishing | No confirmation prompt: they apply as soon as you pick them. |
+| 15 | Security 2, 3 | Safe Attachments/Links, Anti-Phishing | Both show a preview and ask before changing anything. |
 | 16 | Security 1 | Web Filtering | Expect it to fall back to manual instructions. |
 | 17 | SharePoint | Sites, groups, sharing | See SharePoint below for which option to use. |
 | 18 | Purview 1 | Retention | Retains all mailbox and M365 Group content for 7 years. Confirm the client wants this. |
@@ -113,7 +120,7 @@ Do these in order. Each step says what the script changes so you know what you a
 
 ## Break-glass accounts (BG01 and BG02)
 
-Admin-Creation makes two emergency Global Admin accounts:
+Admin-Creation makes two emergency Global Admin accounts on the tenant's `*.onmicrosoft.com` domain, as Microsoft recommends, so they keep working if the custom domain or federation breaks:
 
 - **BITS-Admin-BG01**: covered by Conditional Access like any other admin.
 - **BITS-Admin-BG02**: in the NoMFA Exclusion Group, so every CA policy the scripts create excludes it.
@@ -121,23 +128,26 @@ Admin-Creation makes two emergency Global Admin accounts:
 Excluding BG02 from Conditional Access is correct. Microsoft says emergency accounts should be excluded from CA so a broken policy cannot lock everyone out. **But excluded from CA does not mean it can sign in with a password only:**
 
 - Microsoft enforces MFA on the Azure portal, Entra admin centre, Intune admin centre and Microsoft 365 admin centre for **every** account, break-glass included. There is no opt-out. A password-only BG02 cannot get into the admin portals.
-- Microsoft's guidance is to give break-glass accounts a phishing-resistant method that is **not** the same as your normal admins' methods and not tied to one person's phone: a FIDO2 security key (passkey) or certificate-based authentication.
+- Microsoft's guidance is to give break-glass accounts a passkey (FIDO2), which it recommends, or certificate-based authentication, not tied to one person's phone.
 - Keep at least two break-glass accounts, store their keys and passwords in separate secure places, and test them at least every 90 days.
 
 What to do for each client:
 
-1. Register a FIDO2 security key on BG01 and a different key on BG02 straight after step 3.
-2. Store each key and its password separately (for example, two safes, or a safe plus a sealed envelope held by a director).
-3. Check the Passkey (FIDO2) method's targets include both accounts after Auth-Methods runs (it switches the method on but does not change who it targets).
-4. Set up sign-in alerts for both accounts.
+1. **BG01: a synced passkey** saved in the company password manager vault (for example 1Password or Bitwarden), one per tenant. Nothing physical to store, and it survives a lost device. Microsoft treats synced passkeys as phishing-resistant, but suggests device-bound passkeys for admins, and if attestation is enforced in the tenant's passkey settings synced passkeys are refused.
+2. **BG02: a device-bound passkey on a hardware key.** One YubiKey with firmware 5.7 or later holds up to 100 passkeys, so one key (plus a backup key registered on the same accounts) can cover up to 100 tenants instead of a key per client. Keep the two keys in different safes.
+3. Store each account's password separately from its passkey.
+4. Check the Passkey (FIDO2) method's targets include both accounts after Auth-Methods runs (it switches the method on but does not change who it targets).
+5. Set up sign-in alerts for both accounts and test them at least every 90 days.
 
-Sources: [Manage emergency access accounts](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access) · [Mandatory MFA for admin portals](https://learn.microsoft.com/entra/identity/authentication/concept-mandatory-multifactor-authentication)
+Accounts made by an older version of the script on the custom domain are found and left alone; the script does not create duplicates.
+
+Sources: [Manage emergency access accounts](https://learn.microsoft.com/entra/identity/role-based-access-control/security-emergency-access) · [Mandatory MFA for admin portals](https://learn.microsoft.com/entra/identity/authentication/concept-mandatory-multifactor-authentication) · [Synced passkeys](https://learn.microsoft.com/entra/identity/authentication/how-to-synced-passkeys) · [Passkey types](https://learn.microsoft.com/entra/identity/authentication/concept-authentication-passkeys-fido2) · [YubiKey 5.7 firmware](https://docs.yubico.com/hardware/yubikey/yk-tech-manual/yk5-firmware-5.7.html)
 
 ---
 
 ## What each script does
 
-All scripts preview what they will do and ask Y/N before creating anything, **except** where noted. None writes a log file; output is on screen only. Every script also accepts `-NonInteractive`, `-ConfigFile` and `-ResultPath`, but the menu never passes them, so those only work when you run a script directly.
+All scripts preview what they will do and ask Y/N before creating anything, **except** where noted. Script output is on screen only; the menu's run log records which scripts ran (see Run log). Every script also accepts `-NonInteractive`, `-ConfigFile` and `-ResultPath`, but the menu never passes them, so those only work when you run a script directly.
 
 ### Entra ID
 
@@ -158,7 +168,7 @@ It also gives Helpdesk Operator Group the Intune **Help Desk Operator** role on 
 
 #### Entra 3 – Admin Accounts (`entra/Admin-Creation.ps1`)
 
-Creates four accounts on the default domain, with no licence and no forced password change:
+Creates four accounts with no licence and no forced password change. BITS-Admin-Cloud and BITS-Admin-HD go on the default domain; BG01 and BG02 go on the `*.onmicrosoft.com` domain.
 
 | Account | Roles (permanent, not PIM) | Groups |
 |---|---|---|
@@ -167,7 +177,7 @@ Creates four accounts on the default domain, with no licence and no forced passw
 | BITS-Admin-BG01 | Global Administrator | BITS Admin Users |
 | BITS-Admin-BG02 | Global Administrator | BITS Admin Users, NoMFA Exclusion Group |
 
-- Passwords (12 characters, 18 for BG accounts) are printed once at the end. They are not saved anywhere.
+- Passwords (12 characters, 18 for BG accounts) come from a cryptographic random generator and are printed once at the end. They are not saved anywhere.
 - It waits 60 seconds per new account before assigning roles, so expect about 4 minutes.
 - Existing accounts are skipped, but their groups and roles are re-applied. Passwords are never changed.
 - The menu label says "with PIM". There is no PIM in the script.
@@ -177,14 +187,16 @@ Creates four accounts on the default domain, with no licence and no forced passw
 Prompts, in order:
 
 1. **Compare only (1, default) or compare then create (2).** Choose 2 to build.
-2. Turn off Security Defaults? (only if on; N stops the run)
-3. Create any missing group: NoMFA Exclusion Group, CA-BYOD-Windows, CA-UK-Travel-Exclusion
-4. Emergency account UPN (only if the NoMFA group has no user in it)
-5. Report-only or On, for each policy that is allowed to be On (C002, C004, C005, C010, C012; default report-only)
-6. Create these CA policies?
-7. Only on re-runs: fix an old-style C007, and add the NoMFA group to existing policies' exclusions
+2. Continue? (only if Security Defaults is on; it is turned off after you confirm at prompt 8, not here; N stops the run)
+3. Create the NoMFA Exclusion Group (if missing), then the emergency account UPN (only if the group has no user in it; with none the run stops)
+4. Create CA-BYOD-Windows (if missing)
+5. Create the "UK" named location (GB, unknown countries excluded)? N skips C007.
+6. Create CA-UK-Travel-Exclusion (if missing)
+7. Report-only or On, for each policy that is allowed to be On (C002, C004, C005, C010, C012; default report-only)
+8. Create these CA policies? Security Defaults is turned off, then the policies are created.
+9. Only on re-runs: fix an old-style C007, and add the emergency account and NoMFA group to existing policies' exclusions
 
-**Prompts 2–4 change the tenant before the confirm at prompt 6.** Answering N at prompt 6 does not undo them. It also creates a "UK" named location (GB, unknown countries excluded).
+**Prompts 3–6 change the tenant straight away.** Answering N at prompt 8 leaves those groups, the named location and the NoMFA membership in place, but Security Defaults and the policies untouched.
 
 | Code | Policy | Applies to | Result | Created as |
 |---|---|---|---|---|
@@ -226,7 +238,7 @@ Users who only have SMS or voice registered will need to register a new method. 
 
 #### Entra 5 – Password Policies (`entra/Password-Policies.ps1`)
 
-The only change it makes: **passwords on the default domain never expire** (notification window 14 days). It overwrites any existing expiry. SSPR, the banned password list and smart lockout are printed as manual steps; the preview lists them under "will be configured" but the script does not set them.
+The only change it makes: **passwords on the default domain never expire** (notification window 14 days). It overwrites any existing expiry. SSPR, the banned password list and smart lockout are printed as manual steps; the script does not set them.
 
 #### Entra 4 – User Creation
 
@@ -257,11 +269,11 @@ Creates 8 dynamic device groups, skipping existing ones by name (rules are never
 | iOS Basic Compliance | 6-char alphanumeric passcode, no jailbreak; iOS 15+ | iOS Devices, Corporate Owned Devices |
 | Android Basic Compliance | 6-char password, encryption, no root; Android 8+ | Android Devices, Corporate Owned Devices |
 
-Non-compliant devices are marked non-compliant immediately (no grace period). **On a re-run, existing policies with the same name are overwritten with these settings** (the summary still calls them "Skipped"). Assignments are only set when a policy is first created. The Android policy is the device-administrator type, which Microsoft has deprecated.
+Non-compliant devices are marked non-compliant immediately (no grace period). **On a re-run, existing policies with the same name are overwritten with these settings** and listed as "Already existed". Any group assignment missing from an existing policy is added; assignments you added yourself are kept. If re-applying the settings fails, the summary lists it under Warnings. The Android policy is the device-administrator type, which Microsoft has deprecated.
 
 #### Intune 2 – Configuration Policies (`Intune/Configuration-Policies.ps1`)
 
-Asks for the LAPS admin account name (default `Localadmin`), then creates 19 Windows Settings Catalog policies from `Intune/AllPolicies_Complete.json`. Existing policies are skipped by name and never changed.
+Asks for the LAPS admin account name (default `Localadmin`), then creates 19 Windows Settings Catalog policies from `Intune/AllPolicies_Complete.json`. Existing policies are skipped by name and their settings are never changed, but any group assignment missing from them is added.
 
 | Policy | What it does |
 |---|---|
@@ -297,7 +309,7 @@ Creates three things, all assigned to Windows Devices (Autopilot):
 2. Adds the Store app `WinGet-AutoUpdate-Configurator` (ID `XP89BSK82W9J28`) as **Required**.
 3. Creates the Administrative Templates profile **WAU - MSP Configuration**: daily at 12:00, success-only notifications, no shortcuts, not on logon, not on metered connections, blacklist mode.
 
-**Manual follow-up:** open WAU - MSP Configuration > Application List and add `Microsoft.Teams`, `Microsoft.OneDrive`, `Microsoft.Edge`, `Microsoft.Office`, `Microsoft.WindowsTerminal`, `Microsoft.PowerShell`. The script turns the list on but leaves it empty. The closing "12 of 12 settings" line is fixed text; check the real count printed above it.
+**Manual follow-up:** open WAU - MSP Configuration > Application List and add `Microsoft.Teams`, `Microsoft.OneDrive`, `Microsoft.Edge`, `Microsoft.Office`, `Microsoft.WindowsTerminal`, `Microsoft.PowerShell`. The script turns the list on but leaves it empty. The summary shows how many of the 12 settings it set; set any missing ones by hand. On a re-run the existing app and profile are left as they are, but a missing assignment to Windows Devices (Autopilot) is added.
 
 #### Intune 7 – App Protection (`Intune/App-Protection-Policies.ps1`)
 
@@ -308,7 +320,7 @@ Creates the group `CA-BYOD-Mobile` if missing (asks first; it starts **empty**),
 - Links open in Edge; access rechecked every 30 minutes; wipe after 90 days offline
 - Android: screenshots blocked. iOS: third-party keyboards blocked.
 
-Assigned to `CA-BYOD-Mobile`, excluding the NoMFA group. On re-run, existing policies' settings are reapplied, but assignments are not; if the NoMFA group didn't exist on the first run, add the exclusion by hand.
+Assigned to `CA-BYOD-Mobile`, excluding the NoMFA group. On re-run, existing policies' settings are reapplied and a missing `CA-BYOD-Mobile` assignment or NoMFA exclusion is added; failures are listed under Warnings.
 
 #### Intune 4 and 5 – App Deployment, Autopilot
 
@@ -328,7 +340,7 @@ For **every user mailbox** in the tenant (not shared mailboxes): enables the onl
 
 #### Exchange 3 – Distribution Lists (`Exchange/Distribution-Lists.ps1`)
 
-Asks for name, address, alias, description and members (comma-separated; invalid addresses are dropped silently). No owner is set. The suggested address uses the first accepted domain, which may be `.onmicrosoft.com`; check it before pressing Enter. If the alias already exists, the whole run stops, not just that list.
+Asks for name, address, alias, description and members (comma-separated; invalid addresses are dropped silently). No owner is set. The suggested address uses the first accepted domain, which may be `.onmicrosoft.com`; check it before pressing Enter. If the alias is already taken it asks for another (Enter cancels that list).
 
 #### Exchange 4 – Mail Flow Rules
 
@@ -342,11 +354,11 @@ Tries to create a "Default Web Filter" policy blocking 8 categories (cults, gamb
 
 #### Security 2 – Safe Attachments & Safe Links (`Security/Safe-Attachments.ps1`)
 
-**No confirmation prompt.** Creates or **overwrites** "Default Safe Attachments Policy" (Dynamic Delivery) and "Default Safe Links Policy" (email, Teams and Office apps; click tracking on; no click-through; URL rewrite on), each with a rule at priority 0 for all accepted domains. It turns on organisation customisation first if the tenant needs it. Rules are not updated on re-run, so domains added later must be added to the rules by hand.
+Shows a preview (create or update for each policy) and asks before changing anything. Creates or **overwrites** "Default Safe Attachments Policy" (Dynamic Delivery) and "Default Safe Links Policy" (email, Teams and Office apps; click tracking on; no click-through; URL rewrite on), each with a rule at priority 0 for all accepted domains. It turns on organisation customisation first if the tenant needs it. On a re-run, rules that are missing a newly accepted domain are updated to cover every accepted domain.
 
 #### Security 3 – Anti-Phishing (`Security/Anti-Phishing.ps1`)
 
-**No confirmation prompt.** Creates or **overwrites** "Default Anti-Phishing Policy": spoof intelligence and mailbox intelligence on, safety tips on, threshold 2, suspicious mail to Junk. User and domain impersonation protection are **off**. Rule at priority 0 for all accepted domains.
+Shows a preview and asks before changing anything. Creates or **overwrites** "Default Anti-Phishing Policy": spoof intelligence and mailbox intelligence on, safety tips on, threshold 2 (Aggressive), suspicious mail to Junk. User and domain impersonation protection are **off**. Rule at priority 0 for all accepted domains, updated on re-run to cover domains added since.
 
 ### SharePoint (Windows only)
 
@@ -368,7 +380,7 @@ Then run SharePoint 3 for the tenant sharing settings.
 
 #### Purview 1 – Retention (`Purview/Retention-Policies.ps1`)
 
-Checks you hold Compliance Administrator, Compliance Data Administrator, Records Management or Global Administrator (direct assignment only), signs in to Security & Compliance (a second sign-in), then creates **"7 Year Archive"**: keep all Exchange mailbox and Microsoft 365 Group content for 2555 days, no deletion. It is on immediately and applies to every mailbox and group. If a previous run created the policy but not its rule, a re-run skips it and leaves it without a rule; check in the Purview portal.
+Checks you hold Compliance Administrator, Compliance Data Administrator or Global Administrator as a direct Entra role assignment. If it finds none (for example the role comes through a group, or you use a Purview role group such as Records Management) it says so and asks whether to continue. It then signs in to Security & Compliance (a second sign-in) and creates **"7 Year Archive"**: keep all Exchange mailbox and Microsoft 365 Group content for 2555 days, no deletion. It is on immediately and applies to every mailbox and group. If a previous run created the policy but not its rule, a re-run adds the rule.
 
 #### Purview 2 and 3 – DLP, Sensitivity Labels
 
@@ -379,7 +391,7 @@ Not built yet.
 ## Manual steps after the scripts
 
 - Switch on report-only CA policies one at a time after reviewing their results (Entra admin centre > Protection > Conditional Access).
-- Register FIDO2 keys on BG01 and BG02, store them separately, set sign-in alerts.
+- Register passkeys on BG01 and BG02 (see Break-glass accounts), store them separately, set sign-in alerts.
 - Configure SSPR, the banned password list and smart lockout (printed by Password Policies).
 - Connect Defender for Endpoint to Intune; set up web content filtering in the Defender portal.
 - Register Autopilot devices with group tag `WIN-AP-Corp`; create the Autopilot profile.
@@ -392,17 +404,9 @@ Not built yet.
 
 ## Known issues
 
-These come from reading the code; none has been fixed yet.
-
-- **P2 prompt is wrong.** The menu says dynamic groups need Entra ID P2 and offers a "static" fallback. Dynamic groups need P1, and there is no static fallback. Its SKU list also counts Business Standard and Business Premium as P2. On E3 (P1) tenants you will see a P2 warning: choose "run anyway".
-- **Auth Methods stays locked** if every CA policy is left report-only.
 - **No MFA enforcement window.** CA turns Security Defaults off but creates policies report-only, so nothing enforces MFA until you switch C002 on.
-- **CA "STOPPED, no policies were created or changed"** can be printed after Security Defaults, groups and the named location were already changed.
 - **C003 and C009** conflict with the BYOD and guest policies if switched on as-is (see CA above).
-- **Compliance and App Protection re-runs** overwrite settings but report "Skipped".
-- **Re-runs never fix assignments.** If a group was missing on the first run, Configuration, Compliance, WAU and App Protection objects stay unassigned.
 - **Configuration policies:** the OneDrive Known Folder Move tenant ID is blank, Sharepoint File Sync has no real library to mount, and the SharePoint URL is wrong when the default domain is a custom domain.
-- **Admin passwords** are generated with `Get-Random`, which is not a cryptographic random generator.
 - **Supply chain:** every script, and the self-update, runs straight from GitHub `main` in a Global Admin session with no integrity check. Protect `main` accordingly.
 
 ---
@@ -433,7 +437,7 @@ Run lint locally before opening a pull request:
 ./Build/Build.ps1
 ```
 
-This runs PSScriptAnalyzer with `PSScriptAnalyzerSettings.psd1`. CI: `ci.yml` lints every push to `main`, `dev`, `feature/**` and `claude/**` and every PR to `main`; `smoke-test.yml` runs an app-only smoke test against the test tenant on PRs to `main`; `e2e-test.yml` is run by hand.
+This runs PSScriptAnalyzer with `PSScriptAnalyzerSettings.psd1`. CI: `ci.yml` lints every push to `main`, `dev`, `feature/**` and `claude/**` and every PR to `main`; `smoke-test.yml` runs an app-only smoke test against the test tenant on PRs to `main`; `e2e-test.yml` runs every script end to end against the test tenant, plus a menu-level test (`main-menu` job) that drives `Main-Menu.ps1` itself; it runs weekly (Mondays 03:00 UTC) and by hand. Run it on your branch before merging: `gh workflow run e2e-test.yml --ref <branch>`.
 
 1. Branch off `main`.
 2. Run `./Build/Build.ps1` and fix any issues.
