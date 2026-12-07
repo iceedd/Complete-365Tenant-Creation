@@ -222,7 +222,18 @@ function New-AntiPhishingConfiguration {
         $existingRule = Get-AntiPhishRule -Identity $ruleName -ErrorAction SilentlyContinue
 
         if ($existingRule) {
-            Write-Host "   Anti-phishing rule already exists, skipping rule creation" -ForegroundColor Yellow
+            # Accepted domains added since the rule was made are not in its list:
+            # pass the full current list so every accepted domain is covered
+            $acceptedDomains = @(Get-AcceptedDomainNames)
+            $missingDomains = @($acceptedDomains | Where-Object { $_ -notin @($existingRule.RecipientDomainIs) })
+            if ($missingDomains.Count -gt 0) {
+                $null = Set-AntiPhishRule -Identity $ruleName -RecipientDomainIs $acceptedDomains -ErrorAction Stop
+                $ruleAction = 'Updated'
+                Write-Host "   Anti-phishing rule already exists - added accepted domains: $($missingDomains -join ', ')" -ForegroundColor Green
+            }
+            else {
+                Write-Host "   Anti-phishing rule already exists and covers every accepted domain" -ForegroundColor Yellow
+            }
         }
         else {
             Write-Host "   Creating anti-phishing rule to apply policy..." -ForegroundColor Cyan
@@ -317,8 +328,33 @@ function Start-AntiPhishing {
         return
     }
 
+    # Preview and confirm (skipped in unattended mode)
+    if (!$script:NonInteractive) {
+        $policyName = "$($script:RunConfig.NamePrefix)Default Anti-Phishing Policy"
+        $exists = [bool](Get-AntiPhishPolicy -Identity $policyName -ErrorAction SilentlyContinue)
+        Write-Host ""
+        Write-Host "  STEP 2: Preview" -ForegroundColor Yellow
+        Write-Host ("   " + "-" * 50) -ForegroundColor Gray
+        Write-Host "   $(if ($exists) { 'UPDATE' } else { 'CREATE' }) ${policyName}:" -ForegroundColor White
+        Write-Host "     spoof intelligence and mailbox intelligence on; safety tips on;" -ForegroundColor White
+        Write-Host "     phishing threshold 2 (aggressive); suspicious mail moved to Junk" -ForegroundColor White
+        Write-Host "   Its rule applies it to every accepted domain (an existing rule gets any" -ForegroundColor White
+        Write-Host "   missing accepted domains added)." -ForegroundColor White
+        if ($exists) {
+            Write-Host "   UPDATE overwrites the policy's current settings with the ones above." -ForegroundColor Yellow
+        }
+        Write-Host ""
+        $confirm = Read-Host "  Apply these settings? (Y/N)"
+        if ($confirm -notlike "Y*") {
+            Write-Host "  Cancelled - nothing was changed" -ForegroundColor Yellow
+            Write-Host "  Press any key to return to menu..." -ForegroundColor Gray
+            try { $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown") } catch { Start-Sleep -Seconds 2 }
+            return
+        }
+    }
+
     Write-Host ""
-    Write-Host "  STEP 2: Configuring Policies" -ForegroundColor Yellow
+    Write-Host "  STEP 3: Configuring Policies" -ForegroundColor Yellow
     Write-Host ("   " + "-" * 50) -ForegroundColor Gray
 
     $result = New-AntiPhishingConfiguration

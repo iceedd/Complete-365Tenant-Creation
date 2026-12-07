@@ -205,7 +205,18 @@ function New-SafeAttachmentsConfiguration {
         $existingRule = Get-SafeAttachmentRule -Identity $safeAttachRuleName -ErrorAction SilentlyContinue
 
         if ($existingRule) {
-            Write-Host "   Safe Attachments rule already exists, skipping rule creation" -ForegroundColor Yellow
+            # Accepted domains added since the rule was made are not in its list:
+            # pass the full current list so every accepted domain is covered
+            $acceptedDomains = @(Get-AcceptedDomainNames)
+            $missingDomains = @($acceptedDomains | Where-Object { $_ -notin @($existingRule.RecipientDomainIs) })
+            if ($missingDomains.Count -gt 0) {
+                $null = Set-SafeAttachmentRule -Identity $safeAttachRuleName -RecipientDomainIs $acceptedDomains -ErrorAction Stop
+                $ruleAction = 'Updated'
+                Write-Host "   Safe Attachments rule already exists - added accepted domains: $($missingDomains -join ', ')" -ForegroundColor Green
+            }
+            else {
+                Write-Host "   Safe Attachments rule already exists and covers every accepted domain" -ForegroundColor Yellow
+            }
         }
         else {
             Write-Host "   Creating Safe Attachments rule to apply policy..." -ForegroundColor Cyan
@@ -328,7 +339,18 @@ function New-SafeLinksConfiguration {
         $existingRule = Get-SafeLinksRule -Identity $safeLinksRuleName -ErrorAction SilentlyContinue
 
         if ($existingRule) {
-            Write-Host "   Safe Links rule already exists, skipping rule creation" -ForegroundColor Yellow
+            # Accepted domains added since the rule was made are not in its list:
+            # pass the full current list so every accepted domain is covered
+            $acceptedDomains = @(Get-AcceptedDomainNames)
+            $missingDomains = @($acceptedDomains | Where-Object { $_ -notin @($existingRule.RecipientDomainIs) })
+            if ($missingDomains.Count -gt 0) {
+                $null = Set-SafeLinksRule -Identity $safeLinksRuleName -RecipientDomainIs $acceptedDomains -ErrorAction Stop
+                $ruleAction = 'Updated'
+                Write-Host "   Safe Links rule already exists - added accepted domains: $($missingDomains -join ', ')" -ForegroundColor Green
+            }
+            else {
+                Write-Host "   Safe Links rule already exists and covers every accepted domain" -ForegroundColor Yellow
+            }
         }
         else {
             Write-Host "   Creating Safe Links rule to apply policy..." -ForegroundColor Cyan
@@ -403,8 +425,34 @@ function Start-SafeAttachments {
         return
     }
 
+    # Preview and confirm (skipped in unattended mode)
+    if (!$script:NonInteractive) {
+        $prefix = $script:RunConfig.NamePrefix
+        $saExists = [bool](Get-SafeAttachmentPolicy -Identity "${prefix}Default Safe Attachments Policy" -ErrorAction SilentlyContinue)
+        $slExists = [bool](Get-SafeLinksPolicy -Identity "${prefix}Default Safe Links Policy" -ErrorAction SilentlyContinue)
+        Write-Host ""
+        Write-Host "  STEP 2: Preview" -ForegroundColor Yellow
+        Write-Host ("   " + "-" * 50) -ForegroundColor Gray
+        Write-Host "   $(if ($saExists) { 'UPDATE' } else { 'CREATE' }) ${prefix}Default Safe Attachments Policy: on, Dynamic Delivery" -ForegroundColor White
+        Write-Host "   $(if ($slExists) { 'UPDATE' } else { 'CREATE' }) ${prefix}Default Safe Links Policy: email, Teams and Office apps; URLs scanned;" -ForegroundColor White
+        Write-Host "          clicks tracked; no click-through to malicious links" -ForegroundColor White
+        Write-Host "   Each policy gets a rule that applies it to every accepted domain (an existing" -ForegroundColor White
+        Write-Host "   rule gets any missing accepted domains added)." -ForegroundColor White
+        if ($saExists -or $slExists) {
+            Write-Host "   UPDATE overwrites that policy's current settings with the ones above." -ForegroundColor Yellow
+        }
+        Write-Host ""
+        $confirm = Read-Host "  Apply these settings? (Y/N)"
+        if ($confirm -notlike "Y*") {
+            Write-Host "  Cancelled - nothing was changed" -ForegroundColor Yellow
+            Write-Host "  Press any key to return to menu..." -ForegroundColor Gray
+            try { $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown") } catch { Start-Sleep -Seconds 2 }
+            return
+        }
+    }
+
     Write-Host ""
-    Write-Host "  STEP 2: Configuring Policies" -ForegroundColor Yellow
+    Write-Host "  STEP 3: Configuring Policies" -ForegroundColor Yellow
     Write-Host ("   " + "-" * 50) -ForegroundColor Gray
     Write-Host "   Safe Attachments Policy..." -ForegroundColor White
 
