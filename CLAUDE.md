@@ -118,9 +118,12 @@ the test tenant.
   not enough. The Claude-SmokeTest app needs this granted before the
   SharePoint E2E jobs can run.
 
-### P2 License Detection
-- **Coverage**: Detects 23+ Microsoft license SKUs in Main-Menu.ps1 (Test-EntraP2License)
-- **Note**: New license types may require periodic updates
+### Entra Licence Detection
+- `Get-EntraLicenseLevel` in Main-Menu.ps1 reads the tenant's service plans
+  (`AAD_PREMIUM` = P1, `AAD_PREMIUM_P2` = P2), not SKU names, so new bundles
+  need no code change.
+- P1 gates CA-Policies, Security-Groups and Device-Groups (`Test-ScriptNeedsEntraP1`).
+  P2 only matters for the risk-based CA policies C001, C004, C005 (warning only).
 
 ### Beta Graph Endpoints
 Intune scripts (and some Entra role/licensing calls) use `graph.microsoft.com/beta`,
@@ -129,7 +132,6 @@ should migrate over time.
 
 ## Maintenance Checklist
 - ⚠️ Monitor for new Microsoft Graph API changes (beta endpoints especially)
-- ⚠️ Update P2 license detection as Microsoft releases new SKUs
 - ⚠️ Renew the smoke-test certificate yearly (Claude-SmokeTest app registration)
 - ⚠️ Keep ExchangeOnlineManagement minimum version guards in sync with module releases
 

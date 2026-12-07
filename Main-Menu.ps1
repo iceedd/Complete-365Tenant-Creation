@@ -109,109 +109,76 @@ function Initialize-Modules {
     Write-Host "✅ Modules ready!" -ForegroundColor Green
 }
 
-# License checking function
-function Test-EntraP2License {
+# Entra licence check by service plan, not SKU name, so every bundle that carries the plan counts
+# (Business Premium, M365 E3/E5, EMS, standalone). Plan names from Microsoft Learn,
+# "Product names and service plan identifiers for licensing": AAD_PREMIUM = Entra ID P1,
+# AAD_PREMIUM_P2 = Entra ID P2 (P2 includes the P1 features).
+function Get-EntraLicenseLevel {
     param(
+        [object[]]$SubscribedSkus,
         [switch]$ShowDetails
     )
-    
-    try {
-        # Check for Entra ID P2 licenses
-        $subscribedSkus = Get-MgSubscribedSku -ErrorAction SilentlyContinue
-        
-        if (-not $subscribedSkus) {
+
+    $level = [pscustomobject]@{ Checked = $false; P1 = $false; P2 = $false; Sources = @() }
+
+    if (-not $PSBoundParameters.ContainsKey('SubscribedSkus')) {
+        try {
+            $SubscribedSkus = @(Get-MgSubscribedSku -ErrorAction Stop)
+        }
+        catch {
             if ($ShowDetails) {
-                Write-Host "❌ Unable to retrieve license information" -ForegroundColor Red
+                Write-Host "❌ Unable to read the tenant's licences: $($_.Exception.Message)" -ForegroundColor Red
             }
-            return $false
+            return $level
         }
-        
-        # Look for Entra ID P2 SKUs and equivalent licenses
-        $p2Licenses = @(
-            "AAD_PREMIUM_P2",           # Entra ID P2
-            "ENTERPRISEPREMIUM",        # Microsoft 365 E5
-            "ENTERPRISEPACKPLUS_GOV",   # Microsoft 365 E5 Government
-            "SPE_E5",                   # Microsoft 365 E5 (newer SKU)
-            "EMSPREMIUM",              # Enterprise Mobility + Security E5
-            "EMS",                      # Enterprise Mobility + Security E5 (alternate SKU)
-            "OFFICE365_E5",            # Office 365 E5
-            "STANDARDPACK_FACULTY",     # Office 365 A3 for faculty
-            "ENTERPRISEPACK_FACULTY",   # Office 365 A3 for faculty
-            "DEVELOPERPACK_E5",        # Microsoft 365 E5 Developer
-            "M365_E5_SUITE_COMPONENTS", # Microsoft 365 E5 (component)
-            "SPE_F1",                  # Microsoft 365 F3 (has some features)
-            "MICROSOFT_BUSINESS_PREMIUM", # Microsoft 365 Business Premium (some CA features)
-            "O365_BUSINESS_PREMIUM",   # Microsoft 365 Business Premium (legacy)
-            "SPB",                     # Microsoft 365 Business Premium (current)
-            "M365EDU_A5_FACULTY",      # Microsoft 365 A5 for faculty
-            "M365EDU_A5_STUDENT",      # Microsoft 365 A5 for students
-            "ENTERPRISEPREMIUM_NOPSTNCONF", # Microsoft 365 E5 without Audio Conferencing
-            "SPE_E5_NOPSTNCONF"        # Microsoft 365 E5 without PSTN
-        )
-        
-        $hasP2License = $false
-        $availableLicenses = @()
-        
-        foreach ($sku in $subscribedSkus) {
-            $skuPartNumber = $sku.SkuPartNumber
-            $availableLicenses += $skuPartNumber
-            
-            if ($skuPartNumber -in $p2Licenses) {
-                $hasP2License = $true
-                if ($ShowDetails) {
-                    Write-Host "✅ Found P2-compatible license: $skuPartNumber" -ForegroundColor Green
-                    Write-Host "   Available: $($sku.PrepaidUnits.Enabled)" -ForegroundColor Gray
-                    Write-Host "   Consumed: $($sku.ConsumedUnits)" -ForegroundColor Gray
-                }
-            }
-        }
-        
-        # Check for partial P2 support (Business Premium has some CA features)
-        $partialP2Licenses = @("SPB", "O365_BUSINESS_PREMIUM", "MICROSOFT_BUSINESS_PREMIUM")
-        $hasPartialP2 = $subscribedSkus | Where-Object { $_.SkuPartNumber -in $partialP2Licenses }
-        
-        if ($ShowDetails -and -not $hasP2License) {
-            if ($hasPartialP2) {
-                Write-Host "⚠️ Partial P2 features detected (Business Premium)" -ForegroundColor Yellow
-                Write-Host "   ✅ Basic Conditional Access supported" -ForegroundColor Green
-                Write-Host "   ❌ Dynamic groups require full P2" -ForegroundColor Red
-                Write-Host "   ❌ PIM requires full P2" -ForegroundColor Red
-            } else {
-                Write-Host "❌ No Entra ID P2 licenses found" -ForegroundColor Red
-            }
-            
-            Write-Host "Available licenses:" -ForegroundColor Yellow
-            $availableLicenses | ForEach-Object { Write-Host "   • $_" -ForegroundColor Gray }
-            Write-Host ""
-            Write-Host "💡 P2 licenses support:" -ForegroundColor Cyan
-            Write-Host "   • Conditional Access policies" -ForegroundColor Gray
-            Write-Host "   • Dynamic security groups" -ForegroundColor Gray
-            Write-Host "   • Privileged Identity Management (PIM)" -ForegroundColor Gray
-            Write-Host "   • Advanced identity protection" -ForegroundColor Gray
-        }
-        
-        return $hasP2License
     }
-    catch {
-        if ($ShowDetails) {
-            Write-Host "❌ Error checking licenses: $($_.Exception.Message)" -ForegroundColor Red
+    $level.Checked = $true
+
+    foreach ($sku in $SubscribedSkus) {
+        # Enabled and Warning (grace period) subscriptions still grant features; Suspended, Deleted and LockedOut don't.
+        if ($sku.CapabilityStatus -notin @('Enabled', 'Warning')) { continue }
+        $plans = @($sku.ServicePlans | Where-Object { $_.ProvisioningStatus -ne 'Disabled' } | ForEach-Object { $_.ServicePlanName })
+        if ($plans -contains 'AAD_PREMIUM_P2') {
+            $level.P1 = $true
+            $level.P2 = $true
+            $level.Sources += "$($sku.SkuPartNumber) (Entra ID P2)"
         }
-        return $false
+        elseif ($plans -contains 'AAD_PREMIUM') {
+            $level.P1 = $true
+            $level.Sources += "$($sku.SkuPartNumber) (Entra ID P1)"
+        }
     }
+
+    if ($ShowDetails) {
+        if ($level.Sources.Count -gt 0) {
+            $level.Sources | ForEach-Object { Write-Host "✅ $_" -ForegroundColor Green }
+        } else {
+            Write-Host "❌ No active subscription includes Entra ID P1 or P2" -ForegroundColor Red
+        }
+        Write-Host ""
+        Write-Host "All subscriptions:" -ForegroundColor Yellow
+        $SubscribedSkus | ForEach-Object {
+            Write-Host "   • $($_.SkuPartNumber) [$($_.CapabilityStatus)] $($_.ConsumedUnits)/$($_.PrepaidUnits.Enabled) assigned" -ForegroundColor Gray
+        }
+        Write-Host ""
+        Write-Host "💡 What the scripts need:" -ForegroundColor Cyan
+        Write-Host "   • Entra ID P1: Conditional Access, dynamic groups (Security Groups, Device Groups)" -ForegroundColor Gray
+        Write-Host "   • Entra ID P2: risk-based CA policies C001, C004, C005" -ForegroundColor Gray
+    }
+
+    return $level
 }
 
-# Check if a script requires P2 license
-function Test-ScriptP2Requirement {
+# Scripts that cannot do their job without Entra ID P1 in the tenant (Microsoft Learn:
+# Conditional Access needs P1; creating any dynamic membership group needs P1).
+function Test-ScriptNeedsEntraP1 {
     param([string]$ScriptPath)
-    
-    $p2RequiredScripts = @(
+
+    return $ScriptPath -in @(
         "entra/CA-Policies.ps1",
-        "entra/Security-Groups.ps1", 
-        "Intune/Device-Groups.ps1",
-        "entra/Admin-Creation.ps1"
+        "entra/Security-Groups.ps1",
+        "Intune/Device-Groups.ps1"
     )
-    
-    return $ScriptPath -in $p2RequiredScripts
 }
 
 # Download script from GitHub
@@ -251,54 +218,52 @@ function Invoke-GitHubScript {
         [hashtable]$Parameters = @{}
     )
     
-    # Check if script requires P2 license
-    if (Test-ScriptP2Requirement -ScriptPath $ScriptPath) {
-        Write-Host "🔍 Checking Entra ID P2 license requirements..." -ForegroundColor Yellow
-        
-        if (-not (Test-EntraP2License)) {
+    # Check the tenant has the Entra licence this script needs
+    if (Test-ScriptNeedsEntraP1 -ScriptPath $ScriptPath) {
+        Write-Host "🔍 Checking Entra ID licences..." -ForegroundColor Yellow
+        $licence = Get-EntraLicenseLevel
+
+        if (-not $licence.P1) {
             Write-Host ""
-            Write-Host "❌ P2 LICENSE REQUIRED" -ForegroundColor Red
+            if ($licence.Checked) {
+                Write-Host "❌ ENTRA ID P1 NOT FOUND" -ForegroundColor Red
+            } else {
+                Write-Host "⚠️ COULD NOT READ THE TENANT'S LICENCES" -ForegroundColor Yellow
+            }
             Write-Host "━" * 50 -ForegroundColor Red
-            Write-Host "This script requires Entra ID P2 licensing:" -ForegroundColor White
+            Write-Host "This script needs Entra ID P1 (included in Business Premium and Microsoft 365 E3/E5):" -ForegroundColor White
             Write-Host ""
-            
+
             switch ($ScriptPath) {
                 "entra/CA-Policies.ps1" {
-                    Write-Host "• Conditional Access policies require P2" -ForegroundColor Yellow
-                    Write-Host "• Alternative: Use Microsoft 365 Business Premium for basic CA" -ForegroundColor Gray
+                    Write-Host "• Conditional Access policies need Entra ID P1" -ForegroundColor Yellow
                 }
                 "entra/Security-Groups.ps1" {
-                    Write-Host "• Dynamic group membership rules require P2" -ForegroundColor Yellow
-                    Write-Host "• Alternative: Script can create static groups instead" -ForegroundColor Gray
+                    Write-Host "• Its groups use dynamic membership, which needs Entra ID P1 in the tenant" -ForegroundColor Yellow
                 }
                 "Intune/Device-Groups.ps1" {
-                    Write-Host "• Dynamic device groups require P2" -ForegroundColor Yellow
-                    Write-Host "• Alternative: Use static device groups" -ForegroundColor Gray
-                }
-                "entra/Admin-Creation.ps1" {
-                    Write-Host "• PIM (Privileged Identity Management) features require P2" -ForegroundColor Yellow
-                    Write-Host "• Alternative: Create admin accounts without PIM" -ForegroundColor Gray
+                    Write-Host "• Its groups use dynamic membership, which needs Entra ID P1 in the tenant" -ForegroundColor Yellow
                 }
             }
-            
+
             Write-Host ""
             Write-Host "Options:" -ForegroundColor Cyan
-            Write-Host "1. Purchase Entra ID P2 licenses" -ForegroundColor White
-            Write-Host "2. Run script anyway (some features may fail)" -ForegroundColor Yellow
+            Write-Host "1. Buy Entra ID P1 or a plan that includes it" -ForegroundColor White
+            Write-Host "2. Run script anyway (expect it to fail)" -ForegroundColor Yellow
             Write-Host "3. Cancel and return to menu" -ForegroundColor White
             Write-Host ""
-            
+
             $choice = Read-Host "Choose option (1/2/3)"
-            
+
             switch ($choice) {
                 "1" {
-                    Write-Host "💡 Purchase P2 licenses at: https://admin.microsoft.com/AdminPortal/Home#/catalog" -ForegroundColor Cyan
+                    Write-Host "💡 Buy licences at: https://admin.microsoft.com/AdminPortal/Home#/catalog" -ForegroundColor Cyan
                     Write-Host "Press any key to return to menu..." -ForegroundColor Gray
                     try { $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown") } catch { Start-Sleep 2 }
                     return $null
                 }
                 "2" {
-                    Write-Host "⚠️ Proceeding without P2 license - some features may fail" -ForegroundColor Yellow
+                    Write-Host "⚠️ Proceeding without Entra ID P1 - expect errors" -ForegroundColor Yellow
                     Start-Sleep 2
                 }
                 "3" {
@@ -311,7 +276,11 @@ function Invoke-GitHubScript {
                 }
             }
         } else {
-            Write-Host "✅ P2 license detected - proceeding with script" -ForegroundColor Green
+            Write-Host "✅ Entra ID P1 found - proceeding with script" -ForegroundColor Green
+            if ($ScriptPath -eq "entra/CA-Policies.ps1" -and -not $licence.P2) {
+                Write-Host "⚠️ No Entra ID P2: risk-based policies C001, C004 and C005 need P2 (ID Protection)." -ForegroundColor Yellow
+                Write-Host "   Leave them report-only, or skip them, on this tenant." -ForegroundColor Yellow
+            }
         }
     }
     
@@ -1741,38 +1710,34 @@ function Show-EntraMenu {
         Write-Host "🏢 ENTRA ID AUTOMATION" -ForegroundColor Cyan
         Write-Host "=" * 60 -ForegroundColor Cyan
         
-        # Check P2 license status
-        $hasP2 = Test-EntraP2License
-        if (-not $hasP2) {
-            Write-Host "⚠️ LIMITED FUNCTIONALITY: Some features require Entra ID P2 licenses" -ForegroundColor Yellow
+        # Dynamic groups and Conditional Access need Entra ID P1
+        $hasP1 = (Get-EntraLicenseLevel).P1
+        if (-not $hasP1) {
+            Write-Host "⚠️ No Entra ID P1 found: Security Groups and Conditional Access need it" -ForegroundColor Yellow
             Write-Host ""
         }
         
-        # Security Groups - Always available (foundational) but dynamic groups need P2
-        if ($hasP2) {
-            Write-Host "1. 👥 Security Groups (Dynamic)" -ForegroundColor Green
+        # Security Groups - Always available (foundational); its dynamic groups need P1
+        if ($hasP1) {
+            Write-Host "1. 👥 Security Groups" -ForegroundColor Green
         } else {
-            Write-Host "1. 👥 Security Groups (Static - P2 required for dynamic)" -ForegroundColor Yellow
+            Write-Host "1. 👥 Security Groups [REQUIRES: Entra ID P1]" -ForegroundColor Yellow
         }
         
-        # Conditional Access - Requires Security Groups and P2
+        # Conditional Access - Requires Security Groups and P1
         if (Test-Prerequisites -RequiredStep "ConditionalAccess") {
-            if ($hasP2) {
+            if ($hasP1) {
                 Write-Host "2. 🛡️ Conditional Access Policies" -ForegroundColor Green
             } else {
-                Write-Host "2. 🛡️ Conditional Access Policies [REQUIRES: P2 License]" -ForegroundColor Red
+                Write-Host "2. 🛡️ Conditional Access Policies [REQUIRES: Entra ID P1]" -ForegroundColor Red
             }
         } else {
             Write-Host "2. 🛡️ Conditional Access Policies [REQUIRES: Security Groups]" -ForegroundColor Red
         }
         
-        # Admin Creation - Requires Security Groups, P2 for PIM
+        # Admin Creation - Requires Security Groups
         if (Test-Prerequisites -RequiredStep "AdminCreation") {
-            if ($hasP2) {
-                Write-Host "3. 👑 Admin Account Creation (with PIM)" -ForegroundColor Green
-            } else {
-                Write-Host "3. 👑 Admin Account Creation (Basic - P2 required for PIM)" -ForegroundColor Yellow
-            }
+            Write-Host "3. 👑 Admin Account Creation" -ForegroundColor Green
         } else {
             Write-Host "3. 👑 Admin Account Creation [REQUIRES: Security Groups]" -ForegroundColor Red
         }
@@ -1925,18 +1890,18 @@ function Show-IntuneMenu {
         Write-Host "📱 INTUNE AUTOMATION" -ForegroundColor Magenta
         Write-Host "=" * 60 -ForegroundColor Magenta
         
-        # Check P2 license status
-        $hasP2 = Test-EntraP2License
-        if (-not $hasP2) {
-            Write-Host "⚠️ LIMITED FUNCTIONALITY: Dynamic device groups require Entra ID P2" -ForegroundColor Yellow
+        # Dynamic device groups need Entra ID P1 in the tenant
+        $hasP1 = (Get-EntraLicenseLevel).P1
+        if (-not $hasP1) {
+            Write-Host "⚠️ No Entra ID P1 found: Device Groups (dynamic) need it" -ForegroundColor Yellow
             Write-Host ""
         }
         
-        # Device Groups - Always available (foundational for Intune) but dynamic groups need P2
-        if ($hasP2) {
-            Write-Host "1. 📱 Device Groups (Dynamic)" -ForegroundColor Green
+        # Device Groups - Always available (foundational for Intune); dynamic groups need P1
+        if ($hasP1) {
+            Write-Host "1. 📱 Device Groups" -ForegroundColor Green
         } else {
-            Write-Host "1. 📱 Device Groups (Static - P2 required for dynamic)" -ForegroundColor Yellow
+            Write-Host "1. 📱 Device Groups [REQUIRES: Entra ID P1]" -ForegroundColor Yellow
         }
         
         # Configuration Policies - Requires Device Groups
@@ -2388,7 +2353,7 @@ function Show-DebugStatusOverride {
     elseif ($debugChoice -eq "3") {
         Write-Host "📋 License Information:" -ForegroundColor Cyan
         Write-Host "─" * 50 -ForegroundColor Gray
-        Test-EntraP2License -ShowDetails
+        Get-EntraLicenseLevel -ShowDetails | Out-Null
         return
     }
     elseif ($debugChoice -ne "1") {
