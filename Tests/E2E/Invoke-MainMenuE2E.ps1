@@ -144,6 +144,8 @@ try {
     $Global:GitHubBranch = $Ref
     $Global:TenantConnection = @{ OrgName = 'E2E'; TenantId = $ctx.TenantId; Account = "app $AppId" }
     function Set-ServiceScopes { param([string]$Service) return $true }
+    # The CI runner has no console, so Clear-Host throws "The handle is invalid"
+    function Clear-Host { }
     Write-Host "  Loaded; scripts come from $Repo@$Ref" -ForegroundColor Green
 
     # ========================================================================
