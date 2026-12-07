@@ -63,6 +63,8 @@ BeforeAll {
         'Get-GroupUserMembers'
         'Find-UserByUpn'
         'Resolve-EmergencyAccessAccounts'
+        'Test-SecurityDefaults'
+        'Add-PrereqChange'
     )
     $definitions = @($ast.FindAll({
                 param($node)
@@ -87,6 +89,7 @@ BeforeAll {
     function Get-MgIdentityConditionalAccessPolicy { [CmdletBinding()] param($Filter) }
     function New-MgIdentityConditionalAccessPolicy { [CmdletBinding()] param($BodyParameter) }
     function Get-MgContext { [CmdletBinding()] param() }
+    function Get-MgPolicyIdentitySecurityDefaultEnforcementPolicy { [CmdletBinding()] param() }
 
     # The functions under test read their settings from script-scope
     # variables. Setting them through a function defined alongside them
@@ -847,5 +850,44 @@ Describe 'Start-CompareOnly' {
 
         Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
         Should -Invoke New-MgIdentityConditionalAccessPolicy -Times 0 -Exactly
+    }
+}
+
+# ============================================================================
+# Test-SecurityDefaults
+# ============================================================================
+Describe 'Test-SecurityDefaults' {
+    # Turning Security Defaults off before the preview is confirmed would leave
+    # a tenant with no MFA at all if the engineer then cancels.
+    BeforeEach {
+        Set-TestState -Overrides @{ AutoDisableSecurityDefaults = $true }
+        Mock Get-MgPolicyIdentitySecurityDefaultEnforcementPolicy { [pscustomobject]@{ IsEnabled = $true } }
+        Mock Invoke-MgGraphRequest { }
+    }
+
+    It 'reports Security Defaults enabled without changing it' {
+        $result = Test-SecurityDefaults
+        $result.Success | Should -BeTrue
+        $result.IsEnabled | Should -BeTrue
+        Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly
+    }
+
+    It 'stops without changing anything when the engineer says no' {
+        Set-TestState -Overrides @{ AutoDisableSecurityDefaults = $true } -NonInteractive $false
+        Mock Read-Host { 'N' }
+        (Test-SecurityDefaults).Success | Should -BeFalse
+        Should -Invoke Invoke-MgGraphRequest -Times 0 -Exactly
+    }
+
+    It 'stops unattended runs when AutoDisableSecurityDefaults is off' {
+        Set-TestState -Overrides @{ AutoDisableSecurityDefaults = $false }
+        (Test-SecurityDefaults).Success | Should -BeFalse
+    }
+
+    It 'reports an already disabled tenant' {
+        Mock Get-MgPolicyIdentitySecurityDefaultEnforcementPolicy { [pscustomobject]@{ IsEnabled = $false } }
+        $result = Test-SecurityDefaults
+        $result.Success | Should -BeTrue
+        $result.IsEnabled | Should -BeFalse
     }
 }

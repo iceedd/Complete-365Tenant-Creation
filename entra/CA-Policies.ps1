@@ -332,7 +332,11 @@ function Test-Prerequisites {
         Write-Host "   All required permissions present" -ForegroundColor Green
     }
 
-    # Check Security Defaults status
+    # Changes made during the checks (groups, named location, emergency access
+    # member), listed again before the confirm and if the run stops
+    $script:PrereqChanges = [System.Collections.Generic.List[string]]::new()
+
+    # Check Security Defaults status (it is only turned off after the confirm)
     Write-Host "   Checking Security Defaults status..." -ForegroundColor Gray
     $securityDefaultsResult = Test-SecurityDefaults
 
@@ -362,7 +366,8 @@ function Test-Prerequisites {
     if (@($emergencyAccess.UserIds).Count -eq 0) {
         Write-Host ""
         Write-Host "   STOPPED: no emergency access (break-glass) account." -ForegroundColor Red
-        Write-Host "   No policies were created or changed. Create or choose the account kept for" -ForegroundColor Red
+        Write-Host "   No policies were created or changed and Security Defaults was left as it was." -ForegroundColor Red
+        Write-Host "   Create or choose the account kept for" -ForegroundColor Red
         Write-Host "   emergencies, then run this again and enter its UPN when asked" -ForegroundColor Red
         Write-Host "   (non-interactive: set EmergencyAccessUpns in the config file)." -ForegroundColor Red
         return @{ Success = $false; Error = 'No emergency access account' }
@@ -403,12 +408,13 @@ function Test-Prerequisites {
         Write-Host "   CA-GEO-International not found - C007 will be created without it (Security Groups creates it)" -ForegroundColor Yellow
     }
 
-    # Check for UK named location — C007 excludes it, so it is created
-    # automatically when missing. Prefix-aware so E2E runs create/clean
+    # Check for UK named location — C007 excludes it, so creating it is
+    # offered when missing (automatic in non-interactive runs). Prefix-aware so E2E runs create/clean
     # "E2E-UK" while production (empty prefix) gets "UK".
     Write-Host "   Checking for UK named location..." -ForegroundColor Gray
     $locationName = "$($script:RunConfig.NamePrefix)UK"
     $ukLocation = $null
+    $createLocation = $true
     try {
         $locations = Invoke-MgGraphRequest -Method GET `
             -Uri "https://graph.microsoft.com/v1.0/identity/conditionalAccess/namedLocations" `
@@ -420,7 +426,15 @@ function Test-Prerequisites {
     if ($ukLocation) {
         Write-Host "   UK named location found (ID: $($ukLocation.id))" -ForegroundColor Green
     }
-    else {
+    elseif (!$script:NonInteractive) {
+        Write-Host "   Named location '$locationName' not found. C007 (block sign-ins from outside the UK) needs it." -ForegroundColor Yellow
+        $answer = Read-Host "   Create named location '$locationName' (United Kingdom) now? (Y/N)"
+        $createLocation = $answer -like "Y*"
+    }
+    if (!$ukLocation -and !$createLocation) {
+        Write-Host "   Skipped - C007 will be skipped" -ForegroundColor Yellow
+    }
+    elseif (!$ukLocation) {
         Write-Host "   Creating named location '$locationName' (United Kingdom)..." -ForegroundColor Gray
         try {
             $ukLocation = Invoke-MgGraphRequest -Method POST `
@@ -433,6 +447,7 @@ function Test-Prerequisites {
                     includeUnknownCountriesAndRegions = $false
                 } | ConvertTo-Json) -ErrorAction Stop
             Write-Host "   Created named location '$locationName' (ID: $($ukLocation.id))" -ForegroundColor Green
+            Add-PrereqChange "Created named location '$locationName' (United Kingdom)"
         }
         catch {
             Write-Host "   Could not create named location: $($_.Exception.Message)" -ForegroundColor Yellow
@@ -463,7 +478,7 @@ function Test-Prerequisites {
     return @{
         Success                  = $true
         NoMfaGroupId             = $noMfaGroupResult.GroupId
-        SecurityDefaultsDisabled = $securityDefaultsResult.IsDisabled
+        SecurityDefaultsEnabled  = $securityDefaultsResult.IsEnabled
         GeoIntlGroupId           = if ($geoIntlGroup) { $geoIntlGroup.Id } else { $null }
         UkLocationId             = if ($ukLocation) { $ukLocation.id } else { $null }
         ByodWindowsGroupId       = $byodWindowsGroupId
@@ -479,7 +494,10 @@ function Test-Prerequisites {
 function Test-SecurityDefaults {
     <#
     .SYNOPSIS
-        Check Security Defaults and offer to disable if enabled
+        Check Security Defaults and, if enabled, get agreement to turn it off.
+        Nothing is changed here: Disable-SecurityDefaults runs only after the
+        policy preview is confirmed, so cancelling never leaves a tenant with
+        Security Defaults off and no policies.
     #>
 
     try {
@@ -489,59 +507,30 @@ function Test-SecurityDefaults {
             Write-Host "   Security Defaults is ENABLED" -ForegroundColor Yellow
             Write-Host ""
             Write-Host "   Conditional Access policies CANNOT be created while Security Defaults is enabled." -ForegroundColor Yellow
-            Write-Host "   Security Defaults must be disabled first." -ForegroundColor Yellow
+            Write-Host "   It will be turned off just before the policies are created, after you confirm the preview." -ForegroundColor Yellow
             Write-Host ""
 
             if ($script:NonInteractive) {
                 if (!$script:RunConfig.AutoDisableSecurityDefaults) {
                     Write-Host "   AutoDisableSecurityDefaults is false - cannot proceed" -ForegroundColor Yellow
-                    return @{ Success = $false; IsDisabled = $false }
+                    return @{ Success = $false; IsEnabled = $true }
                 }
-                Write-Host "   Non-interactive mode: disabling Security Defaults automatically" -ForegroundColor Gray
+                Write-Host "   Non-interactive mode: Security Defaults will be disabled automatically" -ForegroundColor Gray
             }
             else {
-                Write-Host "   [Y] Disable Security Defaults now  [N] Cancel" -ForegroundColor Gray
-                $confirm = Read-Host "   Disable Security Defaults? (Y/N)"
+                Write-Host "   [Y] Continue (turn it off when the policies are created)  [N] Cancel" -ForegroundColor Gray
+                $confirm = Read-Host "   Continue? (Y/N)"
 
                 if ($confirm -notlike "Y*") {
                     Write-Host "   Cancelled - Security Defaults remains enabled" -ForegroundColor Yellow
-                    return @{ Success = $false; IsDisabled = $false }
+                    return @{ Success = $false; IsEnabled = $true }
                 }
             }
-
-            # Disable Security Defaults via REST (more reliable than cmdlet)
-            Write-Host "   Disabling Security Defaults..." -ForegroundColor Yellow
-            $null = Invoke-MgGraphRequest -Method PATCH `
-                -Uri "https://graph.microsoft.com/v1.0/policies/identitySecurityDefaultsEnforcementPolicy" `
-                -Body (@{ isEnabled = $false } | ConvertTo-Json) `
-                -ErrorAction Stop
-
-            # Verify with retry - Graph API changes can take a few seconds to propagate
-            $verified = $false
-            for ($i = 1; $i -le 5; $i++) {
-                Start-Sleep -Seconds 3
-                $verification = Invoke-MgGraphRequest -Method GET `
-                    -Uri "https://graph.microsoft.com/v1.0/policies/identitySecurityDefaultsEnforcementPolicy"
-                if ($verification.isEnabled -eq $false) {
-                    $verified = $true
-                    break
-                }
-                Write-Host "   Waiting for change to propagate... ($i/5)" -ForegroundColor Gray
-            }
-
-            if ($verified) {
-                Write-Host "   Security Defaults disabled successfully" -ForegroundColor Green
-                return @{ Success = $true; IsDisabled = $true }
-            }
-            else {
-                # Update was sent - proceed even if verification timed out
-                Write-Host "   Security Defaults update sent - proceeding" -ForegroundColor Yellow
-                return @{ Success = $true; IsDisabled = $true }
-            }
+            return @{ Success = $true; IsEnabled = $true }
         }
         else {
             Write-Host "   Security Defaults already disabled" -ForegroundColor Green
-            return @{ Success = $true; IsDisabled = $true }
+            return @{ Success = $true; IsEnabled = $false }
         }
     }
     catch {
@@ -549,6 +538,62 @@ function Test-SecurityDefaults {
         Write-Host "   Try manual disable: Entra admin center > Identity > Overview > Properties" -ForegroundColor Yellow
         return @{ Success = $false; Error = $_.Exception.Message }
     }
+}
+
+function Disable-SecurityDefaults {
+    <#
+    .SYNOPSIS
+        Turn Security Defaults off. Called after the preview is confirmed.
+    #>
+    try {
+        # Disable Security Defaults via REST (more reliable than cmdlet)
+        Write-Host "   Disabling Security Defaults..." -ForegroundColor Yellow
+        $null = Invoke-MgGraphRequest -Method PATCH `
+            -Uri "https://graph.microsoft.com/v1.0/policies/identitySecurityDefaultsEnforcementPolicy" `
+            -Body (@{ isEnabled = $false } | ConvertTo-Json) `
+            -ErrorAction Stop
+
+        # Verify with retry - Graph API changes can take a few seconds to propagate
+        $verified = $false
+        for ($i = 1; $i -le 5; $i++) {
+            Start-Sleep -Seconds 3
+            $verification = Invoke-MgGraphRequest -Method GET `
+                -Uri "https://graph.microsoft.com/v1.0/policies/identitySecurityDefaultsEnforcementPolicy"
+            if ($verification.isEnabled -eq $false) {
+                $verified = $true
+                break
+            }
+            Write-Host "   Waiting for change to propagate... ($i/5)" -ForegroundColor Gray
+        }
+
+        if ($verified) {
+            Write-Host "   Security Defaults disabled successfully" -ForegroundColor Green
+        }
+        else {
+            # Update was sent - proceed even if verification timed out
+            Write-Host "   Security Defaults update sent - proceeding" -ForegroundColor Yellow
+        }
+        return $true
+    }
+    catch {
+        Write-Host "   Could not disable Security Defaults: $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host "   Try manual disable: Entra admin center > Identity > Overview > Properties" -ForegroundColor Yellow
+        return $false
+    }
+}
+
+function Add-PrereqChange {
+    param([Parameter(Mandatory)][string]$Text)
+    if (-not (Test-Path variable:script:PrereqChanges)) {
+        $script:PrereqChanges = [System.Collections.Generic.List[string]]::new()
+    }
+    $script:PrereqChanges.Add($Text)
+}
+
+function Show-PrereqChanges {
+    if (-not (Test-Path variable:script:PrereqChanges) -or $script:PrereqChanges.Count -eq 0) { return }
+    Write-Host "   Already changed during the checks:" -ForegroundColor Yellow
+    foreach ($change in $script:PrereqChanges) { Write-Host "     - $change" -ForegroundColor Yellow }
 }
 
 function Test-OrCreateCAGroup {
@@ -611,6 +656,7 @@ function Test-OrCreateCAGroup {
 
         $newGroup = New-MgGroup -BodyParameter $groupParams -ErrorAction Stop
         Write-Host "   Created $GroupName (ID: $($newGroup.Id))" -ForegroundColor Green
+        Add-PrereqChange "Created empty group $GroupName"
         Write-Host "   IMPORTANT: populate this group's membership as appropriate!" -ForegroundColor Yellow
 
         return @{ Success = $true; GroupId = $newGroup.Id; Created = $true }
@@ -746,6 +792,7 @@ function Resolve-EmergencyAccessAccounts {
                     -Body (@{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($user['id'])" } | ConvertTo-Json) `
                     -ErrorAction Stop
                 Write-Host "   Added $($user['userPrincipalName']) to $groupName" -ForegroundColor Green
+                Add-PrereqChange "Added $($user['userPrincipalName']) to $groupName"
                 $accounts += $user
             }
             catch {
@@ -2327,6 +2374,7 @@ function Start-CAPolicyCreation {
     if (!$prereqResult.Success) {
         Write-Host ""
         Write-Host "  Prerequisites not met. Please resolve issues and try again." -ForegroundColor Red
+        Show-PrereqChanges
         if ($ResultPath) {
             $prereqError = if ($prereqResult.ContainsKey('Error')) { $prereqResult.Error } else { 'Prerequisites not met' }
             @{ Success = $false; Error = $prereqError } | ConvertTo-Json | Set-Content -Path $ResultPath -Encoding UTF8
@@ -2418,6 +2466,12 @@ function Start-CAPolicyCreation {
         -EmergencyAccessUpns $emergencyAccessUpns -PartnerTenantIds $partnerTenantIds `
         -AdminGroupFound ([bool]$adminGroupId) -AdminGroupHasMembers $adminGroupHasMembers
 
+    Show-PrereqChanges
+    if ($prereqResult.SecurityDefaultsEnabled) {
+        Write-Host "   When you confirm, Security Defaults is turned OFF, then the policies are created." -ForegroundColor Yellow
+        Write-Host ""
+    }
+
     # Confirmation (skipped in unattended mode)
     if ($script:NonInteractive) {
         Write-Host "  Non-interactive mode: proceeding without confirmation" -ForegroundColor Gray
@@ -2429,7 +2483,8 @@ function Start-CAPolicyCreation {
 
         if ($confirm -notlike "Y*") {
             Write-Host ""
-            Write-Host "  Cancelled by user" -ForegroundColor Yellow
+            Write-Host "  Cancelled by user - no policies created, Security Defaults left as it was" -ForegroundColor Yellow
+            Show-PrereqChanges
             Write-Host ""
             Write-Host "  Press any key to return to menu..." -ForegroundColor Gray
             try { $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown") } catch { Start-Sleep -Seconds 2 }
@@ -2437,10 +2492,18 @@ function Start-CAPolicyCreation {
         }
     }
 
-    # Step 5: Execute
+    # Step 6: Execute
     Write-Host ""
     Write-Host "  STEP 6: Creating Policies" -ForegroundColor Yellow
     Write-Host ("   " + "-" * 50) -ForegroundColor Gray
+
+    if ($prereqResult.SecurityDefaultsEnabled -and !(Disable-SecurityDefaults)) {
+        Write-Host "   No policies were created." -ForegroundColor Red
+        if ($ResultPath) {
+            @{ Success = $false; Error = 'Could not disable Security Defaults' } | ConvertTo-Json | Set-Content -Path $ResultPath -Encoding UTF8
+        }
+        return
+    }
 
     $results = @{
         Created = @()
