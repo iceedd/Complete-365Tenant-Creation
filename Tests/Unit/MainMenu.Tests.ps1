@@ -26,6 +26,8 @@ BeforeAll {
         'Test-ScriptNeedsEntraP1'
         'Write-RunLog'
         'Get-RunLogTenant'
+        'Test-ConditionalAccessPoliciesExist'
+        'Test-AdminAccountsExist'
     )
     $definitions = @($ast.FindAll({
                 param($node)
@@ -133,5 +135,32 @@ Describe 'Run log' {
 
     It 'says when no tenant is connected' {
         Get-RunLogTenant | Should -Be 'tenant=(not connected)'
+    }
+}
+
+Describe 'Completion checks' {
+    BeforeAll {
+        function Get-MgIdentityConditionalAccessPolicy { param([switch]$All, $ErrorAction) }
+        function Get-MgUser { param($Filter, $ErrorAction) }
+    }
+
+    It 'counts CA-Policies.ps1 policies left in report-only (its default)' {
+        Mock Get-MgIdentityConditionalAccessPolicy { @([pscustomobject]@{ DisplayName = 'C002 - MFA Required for All Users'; State = 'enabledForReportingButNotEnforced' }) }
+        Test-ConditionalAccessPoliciesExist | Should -BeTrue
+    }
+
+    It 'ignores other policies and disabled ones' {
+        Mock Get-MgIdentityConditionalAccessPolicy { @(
+                [pscustomobject]@{ DisplayName = 'Require MFA for admins'; State = 'enabled' }
+                [pscustomobject]@{ DisplayName = 'C006 - Block Legacy Authentication'; State = 'disabled' }
+            ) }
+        Test-ConditionalAccessPoliciesExist | Should -BeFalse
+    }
+
+    It 'needs all four admin accounts' {
+        Mock Get-MgUser { @('BITS-Admin-Cloud', 'BITS-Admin-HD', 'BITS-Admin-BG01') | ForEach-Object { [pscustomobject]@{ DisplayName = $_ } } }
+        Test-AdminAccountsExist | Should -BeFalse
+        Mock Get-MgUser { @('BITS-Admin-Cloud', 'BITS-Admin-HD', 'BITS-Admin-BG01', 'BITS-Admin-BG02') | ForEach-Object { [pscustomobject]@{ DisplayName = $_ } } }
+        Test-AdminAccountsExist | Should -BeTrue
     }
 }

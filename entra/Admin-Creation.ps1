@@ -159,24 +159,22 @@ function Initialize-ScriptModules {
 function New-SecurePassword {
     param([int]$Length = 12)
 
-    $upperCase = 'ABCDEFGHKLMNOPRSTUVWXYZ'
-    $lowerCase = 'abcdefghiklmnoprstuvwxyz'
-    $numbers = '1234567890'
-    $special = '!@#$%^&*()_+-=[]{}|;:,.<>?'
+    # Cryptographic RNG: these are admin and break-glass passwords
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]
+    $sets = @('ABCDEFGHKLMNOPRSTUVWXYZ', 'abcdefghiklmnoprstuvwxyz', '1234567890', '!@#$%^&*()_+-=[]{}|;:,.<>?')
+    $allChars = -join $sets
 
-    $password = @()
-    $password += Get-Random -InputObject $upperCase.ToCharArray()
-    $password += Get-Random -InputObject $lowerCase.ToCharArray()
-    $password += Get-Random -InputObject $numbers.ToCharArray()
-    $password += Get-Random -InputObject $special.ToCharArray()
+    # One from each set, the rest from all of them
+    $chars = [System.Collections.Generic.List[char]]::new()
+    foreach ($set in $sets) { $chars.Add($set[$rng::GetInt32($set.Length)]) }
+    while ($chars.Count -lt $Length) { $chars.Add($allChars[$rng::GetInt32($allChars.Length)]) }
 
-    $allChars = $upperCase + $lowerCase + $numbers + $special
-    for ($i = 4; $i -lt $Length; $i++) {
-        $password += Get-Random -InputObject $allChars.ToCharArray()
+    # Fisher-Yates shuffle so the guaranteed characters are not always first
+    for ($i = $chars.Count - 1; $i -gt 0; $i--) {
+        $j = $rng::GetInt32($i + 1)
+        $chars[$i], $chars[$j] = $chars[$j], $chars[$i]
     }
-
-    $shuffledPassword = $password | Sort-Object { Get-Random }
-    return -join $shuffledPassword
+    return -join $chars
 }
 
 # ============================================================================
@@ -241,8 +239,14 @@ function Test-Prerequisites {
             Write-Host "   No default domain found" -ForegroundColor Red
             return @{ Success = $false }
         }
+        # Break-glass accounts go on the tenant's initial *.onmicrosoft.com
+        # domain (Microsoft's emergency access guidance), so they never depend
+        # on a custom domain or its DNS
+        $initialDomain = $organization.VerifiedDomains | Where-Object { $_.IsInitial -eq $true } | Select-Object -First 1 -ExpandProperty Name
+        if ([string]::IsNullOrEmpty($initialDomain)) { $initialDomain = $defaultDomain }
+
         Write-Host "   Tenant: $($organization.DisplayName)" -ForegroundColor Green
-        Write-Host "   Domain: $defaultDomain" -ForegroundColor Green
+        Write-Host "   Domain: $defaultDomain (break-glass accounts: $initialDomain)" -ForegroundColor Green
     }
     catch {
         Write-Host "   Failed to get tenant info: $($_.Exception.Message)" -ForegroundColor Red
@@ -279,6 +283,7 @@ function Test-Prerequisites {
     return @{
         Success = $true
         DefaultDomain = $defaultDomain
+        InitialDomain = $initialDomain
         OrganizationName = $organization.DisplayName
         MissingGroups = $missingGroups
         UsageLocation = $usageLocation
@@ -292,8 +297,10 @@ function Test-Prerequisites {
 function Get-AdminAccountDefinitions {
     param(
         [string]$DefaultDomain,
-        [string]$UsageLocation = "GB"
+        [string]$UsageLocation = "GB",
+        [string]$InitialDomain
     )
+    if ([string]::IsNullOrEmpty($InitialDomain)) { $InitialDomain = $DefaultDomain }
 
     $namePrefix  = $script:RunConfig.NamePrefix
     $groupPrefix = $script:RunConfig.GroupNamePrefix
@@ -333,7 +340,7 @@ function Get-AdminAccountDefinitions {
         },
         @{
             Role = "BG01"
-            UPN = "BITS-Admin-BG01@$DefaultDomain"
+            UPN = "BITS-Admin-BG01@$InitialDomain"
             DisplayName = "BITS-Admin-BG01"
             JobTitle = "Emergency Access Account"
             PasswordLength = 18
@@ -346,7 +353,7 @@ function Get-AdminAccountDefinitions {
         },
         @{
             Role = "BG02"
-            UPN = "BITS-Admin-BG02@$DefaultDomain"
+            UPN = "BITS-Admin-BG02@$InitialDomain"
             DisplayName = "BITS-Admin-BG02"
             JobTitle = "Emergency Access Account (NoMFA)"
             PasswordLength = 18
@@ -359,13 +366,22 @@ function Get-AdminAccountDefinitions {
         }
     )
 
+    # Each account's domain, plus the UPN a break-glass account had before it
+    # moved to the initial domain (older runs used the default domain), so a
+    # re-run does not create a second pair next to the old one
+    foreach ($account in $accounts) {
+        $account.Domain = $account.UPN.Split('@')[1]
+        $account.LegacyUPN = if ($account.Domain -ne $DefaultDomain) { "$($account.DisplayName)@$DefaultDomain" } else { $null }
+    }
+
     # Apply configured prefixes (test isolation: E2E runs use "E2E-" so created
     # accounts and the groups they reference are identifiable and safely deletable).
     # UPN is rebuilt from the still-unprefixed DisplayName before DisplayName itself
     # is prefixed, so the local part and display name stay in sync.
     if ($namePrefix -or $groupPrefix) {
         foreach ($account in $accounts) {
-            $account.UPN         = "$namePrefix$($account.DisplayName)@$DefaultDomain"
+            $account.UPN         = "$namePrefix$($account.DisplayName)@$($account.Domain)"
+            if ($account.LegacyUPN) { $account.LegacyUPN = "$namePrefix$($account.LegacyUPN)" }
             $account.DisplayName = "$namePrefix$($account.DisplayName)"
             $account.Groups      = @($account.Groups | ForEach-Object { "$groupPrefix$_" })
         }
@@ -381,7 +397,8 @@ function Get-AdminAccountDefinitions {
 function Show-AdminPreview {
     param(
         [array]$Accounts,
-        [string]$DefaultDomain
+        [string]$DefaultDomain,
+        [string]$InitialDomain
     )
 
     Write-Host ""
@@ -390,6 +407,7 @@ function Show-AdminPreview {
     Write-Host ("=" * 70) -ForegroundColor Cyan
     Write-Host ""
     Write-Host "  Domain: $DefaultDomain" -ForegroundColor White
+    Write-Host "  Break-glass accounts (BG01, BG02): $InitialDomain" -ForegroundColor White
     Write-Host ""
     Write-Host "  The following $($Accounts.Count) admin accounts will be created:" -ForegroundColor White
     Write-Host ""
@@ -401,6 +419,9 @@ function Show-AdminPreview {
     $index = 1
     foreach ($account in $Accounts) {
         $existing = Get-MgUser -Filter "userPrincipalName eq '$($account.UPN)'" -ErrorAction SilentlyContinue
+        if (!$existing -and $account.LegacyUPN) {
+            $existing = Get-MgUser -Filter "userPrincipalName eq '$($account.LegacyUPN)'" -ErrorAction SilentlyContinue
+        }
         $status = if ($existing) { "EXISTS" } else { "$($account.PasswordLength) chars" }
         $statusColor = if ($existing) { "Yellow" } else { "Green" }
 
@@ -453,6 +474,15 @@ function New-AdminAccount {
     try {
         # Check if user already exists
         $existingUser = Get-MgUser -Filter "userPrincipalName eq '$($AccountConfig.UPN)'" -ErrorAction SilentlyContinue
+
+        if (!$existingUser -and $AccountConfig.LegacyUPN) {
+            $existingUser = Get-MgUser -Filter "userPrincipalName eq '$($AccountConfig.LegacyUPN)'" -ErrorAction SilentlyContinue
+            if ($existingUser) {
+                Write-Host "     Already exists as $($AccountConfig.LegacyUPN) (skipped)" -ForegroundColor Yellow
+                Write-Host "     Microsoft recommends break-glass accounts on *.onmicrosoft.com - consider changing its UPN to $($AccountConfig.UPN)" -ForegroundColor Yellow
+                return @{ Success = $true; Skipped = $true; User = $existingUser; Password = $null }
+            }
+        }
 
         if ($existingUser) {
             Write-Host "     Already exists (skipped)" -ForegroundColor Yellow
@@ -694,12 +724,12 @@ function Start-AdminCreation {
     }
 
     # Get account definitions
-    $accounts = Get-AdminAccountDefinitions -DefaultDomain $prereqResult.DefaultDomain -UsageLocation $prereqResult.UsageLocation
+    $accounts = Get-AdminAccountDefinitions -DefaultDomain $prereqResult.DefaultDomain -UsageLocation $prereqResult.UsageLocation -InitialDomain $prereqResult.InitialDomain
 
     # Step 2: Preview
     Write-Host ""
     Write-Host "  STEP 2: Preview" -ForegroundColor Yellow
-    Show-AdminPreview -Accounts $accounts -DefaultDomain $prereqResult.DefaultDomain
+    Show-AdminPreview -Accounts $accounts -DefaultDomain $prereqResult.DefaultDomain -InitialDomain $prereqResult.InitialDomain
 
     # Confirmation (skipped in unattended mode)
     if ($script:NonInteractive) {

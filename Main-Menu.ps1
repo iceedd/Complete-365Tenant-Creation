@@ -468,16 +468,10 @@ function Test-EDRPolicyExists {
 
 function Test-ConditionalAccessPoliciesExist {
     try {
-        # Look for custom conditional access policies (not just any policies)
-        $policies = Get-MgIdentityConditionalAccessPolicy -ErrorAction SilentlyContinue | 
-            Where-Object { 
-                $_.State -eq "enabled" -and 
-                ($_.DisplayName -like "*BITS*" -or 
-                 $_.DisplayName -like "*Admin*" -or 
-                 $_.DisplayName -like "*MFA*" -or
-                 $_.CreatedDateTime -gt (Get-Date).AddDays(-30)) # Recently created policies
-            }
-        
+        # Any of CA-Policies.ps1's own policies (C001 - ..., C012 - ...), in
+        # report-only or on: the script creates them report-only by default
+        $policies = @(Get-MgIdentityConditionalAccessPolicy -All -ErrorAction Stop |
+            Where-Object { $_.DisplayName -match '^C\d{3} - ' -and $_.State -in @('enabled', 'enabledForReportingButNotEnforced') })
         return $policies.Count -gt 0
     }
     catch {
@@ -505,8 +499,8 @@ function Test-AdminAccountsExist {
             }
         }
         
-        # Return true if at least 2 admin accounts exist (flexible threshold)
-        return $foundAccounts -ge 2
+        # All four: Admin-Creation.ps1 always creates every one of them
+        return $foundAccounts -eq $adminAccounts.Count
     }
     catch {
         return $false

@@ -115,6 +115,9 @@ $organization = Get-MgOrganization | Select-Object -First 1
 $DefaultDomain = $organization.VerifiedDomains | Where-Object { $_.IsDefault -eq $true } | Select-Object -ExpandProperty Name
 if ([string]::IsNullOrEmpty($DefaultDomain)) { throw "Could not determine tenant default domain" }
 Write-Host "  Default domain: $DefaultDomain" -ForegroundColor Green
+# Break-glass accounts are created on the initial *.onmicrosoft.com domain
+$InitialDomain = $organization.VerifiedDomains | Where-Object { $_.IsInitial -eq $true } | Select-Object -First 1 -ExpandProperty Name
+if ([string]::IsNullOrEmpty($InitialDomain)) { $InitialDomain = $DefaultDomain }
 
 try {
     # ========================================================================
@@ -158,7 +161,8 @@ try {
     # ========================================================================
     Write-Host "`n== Verifying created accounts and role assignments ==" -ForegroundColor Cyan
     foreach ($expected in $ExpectedAccounts) {
-        $upn  = "$E2EPrefix$($expected.DisplayName)@$DefaultDomain"
+        $domain = if ($expected.Role -in 'BG01', 'BG02') { $InitialDomain } else { $DefaultDomain }
+        $upn  = "$E2EPrefix$($expected.DisplayName)@$domain"
         $user = Get-MgUser -Filter "userPrincipalName eq '$upn'" -ErrorAction SilentlyContinue
 
         if (!$user) {
@@ -181,7 +185,7 @@ try {
         Write-Result $false "${E2EPrefix}NoMFA Exclusion Group exists"
     }
     else {
-        $bg02Upn     = "$E2EPrefix$(($ExpectedAccounts | Where-Object Role -eq 'BG02').DisplayName)@$DefaultDomain"
+        $bg02Upn     = "$E2EPrefix$(($ExpectedAccounts | Where-Object Role -eq 'BG02').DisplayName)@$InitialDomain"
         $bg02User    = Get-MgUser -Filter "userPrincipalName eq '$bg02Upn'" -ErrorAction SilentlyContinue
         $members     = @(Get-MgGroupMember -GroupId $noMfaGroup.Id -All -ErrorAction Stop)
         $isMember    = $bg02User -and ($members.Id -contains $bg02User.Id)
