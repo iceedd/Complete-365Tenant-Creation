@@ -403,7 +403,6 @@ These come from reading the code; none has been fixed yet.
 - **Re-runs never fix assignments.** If a group was missing on the first run, Configuration, Compliance, WAU and App Protection objects stay unassigned.
 - **Configuration policies:** the OneDrive Known Folder Move tenant ID is blank, Sharepoint File Sync has no real library to mount, and the SharePoint URL is wrong when the default domain is a custom domain.
 - **Admin passwords** are generated with `Get-Random`, which is not a cryptographic random generator.
-- **Shared/ScriptHelpers.ps1** is loaded but no script uses it.
 - **Supply chain:** every script, and the self-update, runs straight from GitHub `main` in a Global Admin session with no integrity check. Protect `main` accordingly.
 
 ---
@@ -420,7 +419,6 @@ Exchange/                Shared-MB-Creation, Archive-Policies, Distribution-List
 Security/                Web-Filtering, Safe-Attachments, Anti-Phishing
 SharePoint/              Site-Creation, Permission-Groups, External-Sharing, Site-Groups
 Purview/                 Retention-Policies, DLP-Policies (placeholder), Sensitivity-Labels (placeholder)
-Shared/ScriptHelpers.ps1 Helper library (currently unused)
 Tests/                   Unit, Integration, Smoke and E2E tests
 Build/Build.ps1          Local PSScriptAnalyzer run
 ```

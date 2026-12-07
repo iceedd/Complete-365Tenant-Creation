@@ -32,60 +32,6 @@ $Global:GitHubRepo = "iceedd/Complete-365Tenant-Creation"
 $Global:GitHubBranch = "main" # Change to "dev" for testing
 $Global:ScriptCache = @{}
 $Script:RunLogPath = $null
-$Global:SharedHelpersLoaded = $false
-
-# Load Shared Helper Module
-function Initialize-SharedHelpers {
-    <#
-    .SYNOPSIS
-        Load the shared helper module from GitHub or local path
-    #>
-
-    if ($Global:SharedHelpersLoaded) {
-        return $true
-    }
-
-    $helperPath = "Shared/ScriptHelpers.ps1"
-
-    try {
-        # Try GitHub first
-        $url = "https://raw.githubusercontent.com/$Global:GitHubRepo/$Global:GitHubBranch/$helperPath"
-        $helperContent = Invoke-RestMethod -Uri $url -TimeoutSec 30 -ErrorAction Stop
-
-        # Execute the helper script to load functions
-        $scriptBlock = [ScriptBlock]::Create($helperContent)
-        . $scriptBlock
-
-        $Global:SharedHelpersLoaded = $true
-        Write-Host "   Shared helpers loaded from GitHub" -ForegroundColor Green
-        return $true
-    }
-    catch {
-        # Try local path as fallback
-        $localPaths = @(
-            ".\Shared\ScriptHelpers.ps1",
-            "$PSScriptRoot\Shared\ScriptHelpers.ps1",
-            "Shared\ScriptHelpers.ps1"
-        )
-
-        foreach ($localPath in $localPaths) {
-            if (Test-Path $localPath -ErrorAction SilentlyContinue) {
-                try {
-                    . $localPath
-                    $Global:SharedHelpersLoaded = $true
-                    Write-Host "   Shared helpers loaded from local path" -ForegroundColor Green
-                    return $true
-                }
-                catch {
-                    continue
-                }
-            }
-        }
-
-        Write-Host "   Could not load shared helpers (non-critical)" -ForegroundColor Yellow
-        return $false
-    }
-}
 
 # Required Modules for Main Menu
 $RequiredModules = @(
@@ -2493,7 +2439,6 @@ function Start-AutomationHub {
     Start-RunLog
     Invoke-SelfUpdate
     Initialize-Modules
-    Initialize-SharedHelpers
 
     # Try to load previous session state
     if (Import-SessionState) {

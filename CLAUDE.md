@@ -12,13 +12,14 @@ Microsoft 365 tenant automation project with PowerShell scripts for configuring 
 ├── SharePoint/                     # File sharing & sites scripts
 ├── Security/                       # Threat protection scripts
 ├── Purview/                        # Data governance scripts
-├── Shared/ScriptHelpers.ps1        # Shared helper functions (logging, retry, scopes)
 ├── Build/Build.ps1                 # Local PSScriptAnalyzer lint runner
-├── Tests/Unit/                     # Pester unit tests (ScriptHelpers coverage)
+├── Tests/Unit/                     # Pester unit tests (functions lifted from the scripts; no tenant)
 ├── Tests/Integration/              # Manual auth tests (test-auth.ps1, test-simple-auth.ps1)
 ├── Tests/Smoke/                    # App-only live API smoke test (runs in CI)
+├── Tests/E2E/                      # Per-script and menu-level end-to-end tests against the test tenant
 ├── .github/workflows/ci.yml        # Lint + unit tests (push to main/dev/feature/claude, PRs)
 ├── .github/workflows/smoke-test.yml # Live test-tenant smoke test (PRs to main)
+├── .github/workflows/e2e-test.yml  # E2E tests (run by hand, and weekly)
 └── Docs/STANDARDIZATION_GUIDE.md   # Guide for standardizing existing tenants
 ```
 
