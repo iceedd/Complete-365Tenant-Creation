@@ -138,7 +138,19 @@ try {
     if ($lastStatement.Extent.Text.Trim() -ne 'Start-AutomationHub') {
         throw "Main-Menu.ps1 no longer ends with Start-AutomationHub - update this test"
     }
-    . ([scriptblock]::Create($menuAst.Extent.Text.Substring(0, $lastStatement.Extent.StartOffset - $menuAst.Extent.StartOffset)))
+    # The CI runner has no console: "Press any key" waits block forever there,
+    # so every key wait in the menu and in each script it downloads is swapped
+    # for one that returns Enter straight away.
+    $keyWait = '$Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")'
+    function global:Read-E2EKey { [pscustomobject]@{ Character = [char]13; VirtualKeyCode = 13 } }
+    $menuText = $menuAst.Extent.Text.Substring(0, $lastStatement.Extent.StartOffset - $menuAst.Extent.StartOffset)
+    . ([scriptblock]::Create($menuText.Replace($keyWait, '(Read-E2EKey)')))
+    $downloadScript = ${function:Get-GitHubScript}
+    function Get-GitHubScript {
+        param([string]$ScriptPath, [string]$Branch = $Global:GitHubBranch)
+        $content = & $downloadScript -ScriptPath $ScriptPath -Branch $Branch
+        if ($content -is [string]) { $content.Replace($keyWait, '(Read-E2EKey)') } else { $content }
+    }
 
     $Global:GitHubRepo = $Repo
     $Global:GitHubBranch = $Ref
@@ -241,6 +253,7 @@ catch {
 }
 finally {
     Remove-Item Function:\global:Read-Host -ErrorAction SilentlyContinue
+    Remove-Item Function:\global:Read-E2EKey -ErrorAction SilentlyContinue
     Remove-Variable -Name MenuE2E -Scope Global -ErrorAction SilentlyContinue
     $null = Disconnect-MgGraph -ErrorAction SilentlyContinue
 }
