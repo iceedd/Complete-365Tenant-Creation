@@ -24,6 +24,8 @@ BeforeAll {
     $functionNames = @(
         'Get-EntraLicenseLevel'
         'Test-ScriptNeedsEntraP1'
+        'Write-RunLog'
+        'Get-RunLogTenant'
     )
     $definitions = @($ast.FindAll({
                 param($node)
@@ -100,5 +102,36 @@ Describe 'Test-ScriptNeedsEntraP1' {
 
     It 'does not gate Admin-Creation (it uses no PIM or other P1/P2 feature)' {
         Test-ScriptNeedsEntraP1 -ScriptPath 'entra/Admin-Creation.ps1' | Should -BeFalse
+    }
+}
+
+Describe 'Run log' {
+    BeforeEach {
+        $script:RunLogPath = Join-Path $TestDrive ("run-{0}.log" -f [guid]::NewGuid())
+        $Global:TenantConnection = $null
+    }
+    AfterAll { $Global:TenantConnection = $null }
+
+    It 'writes one timestamped line per event' {
+        Write-RunLog 'Running' 'entra/CA-Policies.ps1'
+        Write-RunLog 'Finished' 'entra/CA-Policies.ps1'
+        $lines = @(Get-Content $script:RunLogPath)
+        $lines.Count | Should -Be 2
+        $lines[0] | Should -Match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}  Running   entra/CA-Policies\.ps1$'
+        $lines[1] | Should -Match '  Finished  entra/CA-Policies\.ps1$'
+    }
+
+    It 'does nothing when no log could be opened' {
+        $script:RunLogPath = $null
+        { Write-RunLog 'Running' 'x' } | Should -Not -Throw
+    }
+
+    It 'names the tenant, tenant ID and account' {
+        $Global:TenantConnection = @{ OrgName = 'Contoso'; TenantId = 'tid-1'; Account = 'admin@contoso.onmicrosoft.com' }
+        Get-RunLogTenant | Should -Be 'tenant=Contoso (tid-1)  account=admin@contoso.onmicrosoft.com'
+    }
+
+    It 'says when no tenant is connected' {
+        Get-RunLogTenant | Should -Be 'tenant=(not connected)'
     }
 }

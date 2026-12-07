@@ -31,6 +31,7 @@ $Global:CurrentScopes = @()
 $Global:GitHubRepo = "iceedd/Complete-365Tenant-Creation"
 $Global:GitHubBranch = "main" # Change to "dev" for testing
 $Global:ScriptCache = @{}
+$Script:RunLogPath = $null
 $Global:SharedHelpersLoaded = $false
 
 # Load Shared Helper Module
@@ -107,6 +108,43 @@ function Initialize-Modules {
         }
     }
     Write-Host "✅ Modules ready!" -ForegroundColor Green
+}
+
+# Run log for audit: one file per menu session in the engineer's Documents folder, one line per
+# event (who, which tenant, which script, when, result). It never records screen output, because
+# some scripts print generated passwords.
+function Start-RunLog {
+    try {
+        $docs = [Environment]::GetFolderPath('MyDocuments')
+        if (-not $docs) { $docs = $HOME }
+        $dir = Join-Path $docs 'M365-Tenant-Baseline-Logs'
+        New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null
+        $Script:RunLogPath = Join-Path $dir ("Baseline-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        Write-RunLog 'Started' ("menu v{0} from {1}@{2}  engineer={3}\{4}  machine={5}" -f $Script:MenuVersion,
+            $Global:GitHubRepo, $Global:GitHubBranch, [Environment]::UserDomainName, [Environment]::UserName,
+            [Environment]::MachineName)
+        Write-Host "📝 Run log: $Script:RunLogPath" -ForegroundColor Gray
+    }
+    catch {
+        $Script:RunLogPath = $null
+        Write-Host "⚠️ Could not create the run log: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+function Write-RunLog {
+    param(
+        [Parameter(Mandatory)][string]$Action,
+        [string]$Detail = ''
+    )
+    if (-not $Script:RunLogPath) { return }
+    $line = "{0}  {1,-9} {2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'), $Action, $Detail
+    try { Add-Content -Path $Script:RunLogPath -Value $line -Encoding utf8 -ErrorAction Stop }
+    catch { Write-Host "⚠️ Could not write to the run log: $($_.Exception.Message)" -ForegroundColor Yellow }
+}
+
+function Get-RunLogTenant {
+    if (-not $Global:TenantConnection) { return 'tenant=(not connected)' }
+    return "tenant=$($Global:TenantConnection.OrgName) ($($Global:TenantConnection.TenantId))  account=$($Global:TenantConnection.Account)"
 }
 
 # Entra licence check by service plan, not SKU name, so every bundle that carries the plan counts
@@ -260,18 +298,22 @@ function Invoke-GitHubScript {
                     Write-Host "💡 Buy licences at: https://admin.microsoft.com/AdminPortal/Home#/catalog" -ForegroundColor Cyan
                     Write-Host "Press any key to return to menu..." -ForegroundColor Gray
                     try { $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown") } catch { Start-Sleep 2 }
+                    Write-RunLog 'Skipped' "$ScriptPath  reason=no Entra ID P1  $(Get-RunLogTenant)"
                     return $null
                 }
                 "2" {
                     Write-Host "⚠️ Proceeding without Entra ID P1 - expect errors" -ForegroundColor Yellow
+                    Write-RunLog 'Warning' "$ScriptPath  run without Entra ID P1 (engineer chose to continue)"
                     Start-Sleep 2
                 }
                 "3" {
                     Write-Host "Returning to menu..." -ForegroundColor Gray
+                    Write-RunLog 'Skipped' "$ScriptPath  reason=no Entra ID P1  $(Get-RunLogTenant)"
                     return $null
                 }
                 default {
                     Write-Host "Invalid choice. Returning to menu..." -ForegroundColor Red
+                    Write-RunLog 'Skipped' "$ScriptPath  reason=no Entra ID P1  $(Get-RunLogTenant)"
                     return $null
                 }
             }
@@ -292,18 +334,23 @@ function Invoke-GitHubScript {
         if ($scriptContent) {
             $Global:ScriptCache[$ScriptPath] = $scriptContent
         } else {
+            Write-RunLog 'Failed' "$ScriptPath  reason=download from GitHub failed  $(Get-RunLogTenant)"
             return $null
         }
     }
     
+    Write-RunLog 'Running' "$ScriptPath  $(Get-RunLogTenant)"
     try {
         # Create script block and execute with parameters
         $scriptBlock = [ScriptBlock]::Create($scriptContent)
         $result = & $scriptBlock @Parameters
         
+        # "Finished" means the script returned; its own summary on screen says what it changed
+        Write-RunLog 'Finished' $ScriptPath
         return $result
     }
     catch {
+        Write-RunLog 'Failed' "$ScriptPath  error=$($_.Exception.Message)"
         Write-Error "Error executing ${ScriptPath}: $($_.Exception.Message)"
         return $null
     }
@@ -2449,6 +2496,7 @@ function Invoke-SelfUpdate {
 }
 
 function Start-AutomationHub {
+    Start-RunLog
     Invoke-SelfUpdate
     Initialize-Modules
     Initialize-SharedHelpers
@@ -2499,6 +2547,7 @@ function Start-AutomationHub {
                 $connectionResult = Connect-M365Tenant
                 
                 if ($connectionResult) {
+                    Write-RunLog 'Connected' (Get-RunLogTenant)
                     Write-Host "🔍 Checking tenant prerequisites..." -ForegroundColor Yellow
                     Initialize-CompletedSteps
                     Write-Host "✅ Prerequisites checked! Service menus will auto-refresh status." -ForegroundColor Green
@@ -2566,6 +2615,8 @@ function Start-AutomationHub {
             "0" { 
                 Write-Host "💾 Saving session state..." -ForegroundColor Gray
                 Save-SessionState
+                Write-RunLog 'Ended' ''
+                if ($Script:RunLogPath) { Write-Host "📝 Run log saved: $Script:RunLogPath" -ForegroundColor Gray }
                 Write-Host "Goodbye! 👋" -ForegroundColor Cyan
                 if ($Global:TenantConnection) { Disconnect-MgGraph -ErrorAction SilentlyContinue }
                 break 
