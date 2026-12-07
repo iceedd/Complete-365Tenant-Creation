@@ -423,6 +423,31 @@ function Show-PolicyPreview {
 # POLICY CREATION
 # ============================================================================
 
+# Every item from a Graph list call, following @odata.nextLink past the first page
+function Get-GraphCollection {
+    param([string]$Uri)
+    while ($Uri) {
+        $page = Invoke-MgGraphRequest -Uri $Uri -Method GET -ErrorAction Stop
+        foreach ($item in @($page['value'])) { $item }
+        $Uri = $page['@odata.nextLink']
+    }
+}
+
+# Adds an assignment for each wanted group the item has no assignment for yet
+# (include or exclude). Each one is created on its own, so assignments an
+# engineer has added or changed are never touched. Returns the number added.
+function Add-MissingAssignment {
+    param([string]$AssignmentsUri, [hashtable[]]$Wanted = @())
+    $assignedGroupIds = @(Get-GraphCollection -Uri $AssignmentsUri | ForEach-Object { $_['target']['groupId'] })
+    $added = 0
+    foreach ($assignment in $Wanted) {
+        if ($assignment.target.groupId -in $assignedGroupIds) { continue }
+        $null = Invoke-MgGraphRequest -Uri $AssignmentsUri -Method POST -Body ($assignment | ConvertTo-Json -Depth 10) -ErrorAction Stop
+        $added++
+    }
+    return $added
+}
+
 function New-AppProtectionPolicy {
     param(
         [hashtable]$PolicyDefinition,
@@ -435,8 +460,7 @@ function New-AppProtectionPolicy {
     $baseUri = "https://graph.microsoft.com/beta/deviceAppManagement/$endpoint"
 
     try {
-        $existingPolicies = Invoke-MgGraphRequest -Uri $baseUri -Method GET -ErrorAction Stop
-        $existingPolicy = $existingPolicies.value | Where-Object { $_.displayName -eq $policyName }
+        $existingPolicy = Get-GraphCollection -Uri $baseUri | Where-Object { $_.displayName -eq $policyName } | Select-Object -First 1
 
         # Clean policy definition - strip our own bookkeeping keys (Platform,
         # Apps) plus any server-managed fields before sending to Graph
@@ -448,17 +472,20 @@ function New-AppProtectionPolicy {
 
         $policyId = $null
         $skipped = $false
+        $warnings = @()
+        $added = 0
         if ($existingPolicy) {
-            # Reconcile settings on an already-existing policy so a repo
-            # change actually reaches tenants that already had it created —
+            # Re-apply settings on an already-existing policy so a repo
+            # change actually reaches tenants that already had it created -
             # same convention as Compliance-Policies.ps1's New-CompliancePolicy.
-            # Assignment is deliberately left untouched.
+            # Assignments are only added to further down, never moved or removed.
             try {
                 $null = Invoke-MgGraphRequest -Uri "$baseUri('$($existingPolicy.id)')" -Method PATCH -Body ($cleanPolicy | ConvertTo-Json -Depth 20) -ErrorAction Stop
-                Write-Host "     Already exists - settings reconciled (assignment unchanged)" -ForegroundColor Yellow
+                Write-Host "     Already exists - settings re-applied" -ForegroundColor Yellow
             }
             catch {
-                Write-Host "     Already exists - could not reconcile settings: $($_.Exception.Message)" -ForegroundColor Yellow
+                Write-Host "     Already exists - could not re-apply settings: $($_.Exception.Message)" -ForegroundColor Yellow
+                $warnings += "settings not re-applied: $($_.Exception.Message)"
             }
             $policyId = $existingPolicy.id
             $skipped = $true
@@ -482,7 +509,33 @@ function New-AppProtectionPolicy {
             }
         }
 
-        if (!$skipped) {
+        if ($skipped) {
+            # Add the CA-BYOD-Mobile include and NoMFA exclusion if the policy
+            # has neither for that group yet (e.g. the group was created after
+            # the first run). Anything an engineer changed is left alone.
+            try {
+                $wanted = @()
+                if ($ByodGroupId) {
+                    $wanted += @{
+                        '@odata.type' = '#microsoft.graph.targetedManagedAppPolicyAssignment'
+                        target        = @{ '@odata.type' = '#microsoft.graph.groupAssignmentTarget'; groupId = $ByodGroupId }
+                    }
+                }
+                if ($NoMfaGroupId) {
+                    $wanted += @{
+                        '@odata.type' = '#microsoft.graph.targetedManagedAppPolicyAssignment'
+                        target        = @{ '@odata.type' = '#microsoft.graph.exclusionGroupAssignmentTarget'; groupId = $NoMfaGroupId }
+                    }
+                }
+                $added = Add-MissingAssignment -AssignmentsUri "$baseUri('$policyId')/assignments" -Wanted $wanted
+                if ($added -gt 0) { Write-Host "     Added $added missing group assignment(s)" -ForegroundColor Green }
+            }
+            catch {
+                Write-Host "     Could not check assignments: $($_.Exception.Message)" -ForegroundColor Yellow
+                $warnings += "assignments not checked: $($_.Exception.Message)"
+            }
+        }
+        else {
             # Assign: the CA-BYOD-Mobile group, excluding the NoMFA Exclusion
             # Group if it exists. Intune app protection (MAM) policies only
             # accept group-based assignment targets - "All Licensed Users" is
@@ -530,7 +583,7 @@ function New-AppProtectionPolicy {
             }
         }
 
-        return @{ Success = $true; PolicyId = $policyId; Skipped = $skipped }
+        return @{ Success = $true; PolicyId = $policyId; Skipped = $skipped; AssignmentsAdded = $added; Warning = ($warnings -join '; ') }
     }
     catch {
         Write-Host "     Failed: $($_.Exception.Message)" -ForegroundColor Red
@@ -623,6 +676,8 @@ function Start-AppProtectionPolicyCreation {
     $results = @{
         Created = @()
         Skipped = @()
+        AssignmentsAdded = @()
+        Warnings = @()
         Failed  = @()
     }
 
@@ -634,6 +689,8 @@ function Start-AppProtectionPolicyCreation {
         if ($result.Success) {
             if ($result.Skipped) {
                 $results.Skipped += $policy.displayName
+                if ($result['AssignmentsAdded']) { $results.AssignmentsAdded += "$($policy.displayName) ($($result['AssignmentsAdded']) group(s))" }
+                if ($result['Warning']) { $results.Warnings += "$($policy.displayName) - $($result['Warning'])" }
             }
             else {
                 $results.Created += $policy.displayName
@@ -654,9 +711,21 @@ function Start-AppProtectionPolicyCreation {
     Write-Host ""
 
     Write-Host "  Created: $($results.Created.Count)" -ForegroundColor Green
-    Write-Host "  Skipped (existing): $($results.Skipped.Count)" -ForegroundColor Yellow
+    Write-Host "  Already existed: $($results.Skipped.Count)" -ForegroundColor Yellow
     Write-Host "  Failed: $($results.Failed.Count)" -ForegroundColor $(if ($results.Failed.Count -gt 0) { "Red" } else { "Green" })
     Write-Host ""
+
+    if ($results.AssignmentsAdded.Count -gt 0) {
+        Write-Host "  Missing group assignments added:" -ForegroundColor Green
+        foreach ($line in $results.AssignmentsAdded) { Write-Host "    - $line" -ForegroundColor White }
+        Write-Host ""
+    }
+
+    if ($results.Warnings.Count -gt 0) {
+        Write-Host "  Warnings (check these in the Intune admin center):" -ForegroundColor Yellow
+        foreach ($line in $results.Warnings) { Write-Host "    - $line" -ForegroundColor Yellow }
+        Write-Host ""
+    }
 
     if ($results.Created.Count -gt 0) {
         Write-Host "  Created Policies:" -ForegroundColor Green
@@ -693,6 +762,8 @@ function Start-AppProtectionPolicyCreation {
             Success = ($results.Failed.Count -eq 0)
             Created = @($results.Created)
             Skipped = @($results.Skipped)
+            AssignmentsAdded = @($results.AssignmentsAdded)
+            Warnings = @($results.Warnings)
             Failed  = @($results.Failed)
         } | ConvertTo-Json -Depth 5 | Set-Content -Path $ResultPath -Encoding UTF8
         Write-Host "  Results written to $ResultPath" -ForegroundColor Gray

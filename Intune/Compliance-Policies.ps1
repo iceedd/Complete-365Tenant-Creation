@@ -384,6 +384,31 @@ function Show-PolicyPreview {
 # POLICY CREATION
 # ============================================================================
 
+# Every item from a Graph list call, following @odata.nextLink past the first page
+function Get-GraphCollection {
+    param([string]$Uri)
+    while ($Uri) {
+        $page = Invoke-MgGraphRequest -Uri $Uri -Method GET -ErrorAction Stop
+        foreach ($item in @($page['value'])) { $item }
+        $Uri = $page['@odata.nextLink']
+    }
+}
+
+# Adds an assignment for each wanted group the item has no assignment for yet
+# (include or exclude). Each one is created on its own, so assignments an
+# engineer has added or changed are never touched. Returns the number added.
+function Add-MissingAssignment {
+    param([string]$AssignmentsUri, [hashtable[]]$Wanted = @())
+    $assignedGroupIds = @(Get-GraphCollection -Uri $AssignmentsUri | ForEach-Object { $_['target']['groupId'] })
+    $added = 0
+    foreach ($assignment in $Wanted) {
+        if ($assignment.target.groupId -in $assignedGroupIds) { continue }
+        $null = Invoke-MgGraphRequest -Uri $AssignmentsUri -Method POST -Body ($assignment | ConvertTo-Json -Depth 10) -ErrorAction Stop
+        $added++
+    }
+    return $added
+}
+
 function New-CompliancePolicy {
     param(
         [hashtable]$PolicyDefinition,
@@ -394,8 +419,8 @@ function New-CompliancePolicy {
 
     try {
         # Check if policy already exists
-        $existingPolicies = Invoke-MgGraphRequest -Uri "https://graph.microsoft.com/beta/deviceManagement/deviceCompliancePolicies" -Method GET
-        $existingPolicy = $existingPolicies.value | Where-Object { $_.displayName -eq $policyName }
+        $existingPolicy = Get-GraphCollection -Uri "https://graph.microsoft.com/beta/deviceManagement/deviceCompliancePolicies" |
+            Where-Object { $_.displayName -eq $policyName } | Select-Object -First 1
 
         # Clean policy definition
         $cleanPolicy = $PolicyDefinition.Clone()
@@ -412,9 +437,9 @@ function New-CompliancePolicy {
             # on tenants that already had it created under the old
             # definition — without this, "already exists" meant the policy
             # was frozen at whatever it looked like on first run forever.
-            # Assignments are deliberately left untouched: a re-run should
-            # never move an in-place policy to different groups than an
-            # engineer has since configured.
+            # Assignments are only ever added to (see Add-MissingAssignment),
+            # never moved or removed.
+            $warnings = @()
             try {
                 # scheduledActionsForRule 400s on PATCH even though the
                 # identical payload is accepted on POST (confirmed live) —
@@ -427,20 +452,37 @@ function New-CompliancePolicy {
 
                 $updateUri = "https://graph.microsoft.com/beta/deviceManagement/deviceCompliancePolicies/$($existingPolicy.id)"
                 $null = Invoke-MgGraphRequest -Uri $updateUri -Method PATCH -Body ($patchPolicy | ConvertTo-Json -Depth 20) -ErrorAction Stop
-                Write-Host "     Already exists — settings reconciled (assignment unchanged)" -ForegroundColor Yellow
+                Write-Host "     Already exists - settings re-applied" -ForegroundColor Yellow
             }
             catch {
                 $errorMessage = $_.Exception.Message
-                if ($_.ErrorDetails.Message) {
+                if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
                     try {
                         $errorDetails = $_.ErrorDetails.Message | ConvertFrom-Json
                         if ($errorDetails.error.message) { $errorMessage = "$errorMessage - $($errorDetails.error.message)" }
                     }
                     catch { }
                 }
-                Write-Host "     Already exists — could not reconcile settings: $errorMessage" -ForegroundColor Yellow
+                Write-Host "     Already exists - could not re-apply settings: $errorMessage" -ForegroundColor Yellow
+                $warnings += "settings not re-applied: $errorMessage"
             }
-            return @{ Success = $true; Policy = $existingPolicy; Skipped = $true }
+
+            $added = 0
+            try {
+                $wanted = @($DeviceGroupIds | Where-Object { $_ } | ForEach-Object {
+                        @{
+                            '@odata.type' = '#microsoft.graph.deviceCompliancePolicyAssignment'
+                            target        = @{ '@odata.type' = '#microsoft.graph.groupAssignmentTarget'; groupId = $_ }
+                        }
+                    })
+                $added = Add-MissingAssignment -AssignmentsUri "https://graph.microsoft.com/beta/deviceManagement/deviceCompliancePolicies/$($existingPolicy.id)/assignments" -Wanted $wanted
+                if ($added -gt 0) { Write-Host "     Added $added missing group assignment(s)" -ForegroundColor Green }
+            }
+            catch {
+                Write-Host "     Could not check assignments: $($_.Exception.Message)" -ForegroundColor Yellow
+                $warnings += "assignments not checked: $($_.Exception.Message)"
+            }
+            return @{ Success = $true; Policy = $existingPolicy; Skipped = $true; AssignmentsAdded = $added; Warning = ($warnings -join '; ') }
         }
 
         # Create policy
@@ -619,6 +661,8 @@ function Start-CompliancePolicyCreation {
     $results = @{
         Created = @()
         Skipped = @()
+        AssignmentsAdded = @()
+        Warnings = @()
         Failed = @()
     }
 
@@ -641,6 +685,8 @@ function Start-CompliancePolicyCreation {
         if ($result.Success) {
             if ($result.Skipped) {
                 $results.Skipped += $policy.displayName
+                if ($result['AssignmentsAdded']) { $results.AssignmentsAdded += "$($policy.displayName) ($($result['AssignmentsAdded']) group(s))" }
+                if ($result['Warning']) { $results.Warnings += "$($policy.displayName) - $($result['Warning'])" }
             }
             else {
                 $results.Created += $policy.displayName
@@ -661,9 +707,21 @@ function Start-CompliancePolicyCreation {
     Write-Host ""
 
     Write-Host "  Created: $($results.Created.Count)" -ForegroundColor Green
-    Write-Host "  Skipped (existing): $($results.Skipped.Count)" -ForegroundColor Yellow
+    Write-Host "  Already existed: $($results.Skipped.Count)" -ForegroundColor Yellow
     Write-Host "  Failed: $($results.Failed.Count)" -ForegroundColor $(if ($results.Failed.Count -gt 0) { "Red" } else { "Green" })
     Write-Host ""
+
+    if ($results.AssignmentsAdded.Count -gt 0) {
+        Write-Host "  Missing group assignments added:" -ForegroundColor Green
+        foreach ($line in $results.AssignmentsAdded) { Write-Host "    - $line" -ForegroundColor White }
+        Write-Host ""
+    }
+
+    if ($results.Warnings.Count -gt 0) {
+        Write-Host "  Warnings (check these in the Intune admin center):" -ForegroundColor Yellow
+        foreach ($line in $results.Warnings) { Write-Host "    - $line" -ForegroundColor Yellow }
+        Write-Host ""
+    }
 
     if ($results.Created.Count -gt 0) {
         Write-Host "  Created Policies:" -ForegroundColor Green
@@ -694,6 +752,8 @@ function Start-CompliancePolicyCreation {
             Success = ($results.Failed.Count -eq 0)
             Created = @($results.Created)
             Skipped = @($results.Skipped)
+            AssignmentsAdded = @($results.AssignmentsAdded)
+            Warnings = @($results.Warnings)
             Failed  = @($results.Failed)
         } | ConvertTo-Json -Depth 5 | Set-Content -Path $ResultPath -Encoding UTF8
         Write-Host "  Results written to $ResultPath" -ForegroundColor Gray

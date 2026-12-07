@@ -375,6 +375,7 @@ function Get-ExistingWAUConfig {
         $existing = $response.value | Where-Object { $_.displayName -eq $WAUConfig.PolicyName } | Select-Object -First 1
 
         if ($existing) {
+            $existing['IsAdminTemplate'] = $true  # tells the deploy step it can check this profile's assignments
             return $existing
         }
 
@@ -509,7 +510,7 @@ function Import-WAUAdmx {
     }
     catch {
         $errMsg = $_.Exception.Message
-        if ($_.ErrorDetails.Message) {
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
             try {
                 $detail = ($_.ErrorDetails.Message | ConvertFrom-Json).error.message
                 if ($detail) { $errMsg += " - $detail" }
@@ -518,6 +519,31 @@ function Import-WAUAdmx {
         Write-Host "     Failed: $errMsg" -ForegroundColor Red
         return @{ Success = $false; Error = $errMsg }
     }
+}
+
+# Every item from a Graph list call, following @odata.nextLink past the first page
+function Get-GraphCollection {
+    param([string]$Uri)
+    while ($Uri) {
+        $page = Invoke-MgGraphRequest -Uri $Uri -Method GET -ErrorAction Stop
+        foreach ($item in @($page['value'])) { $item }
+        $Uri = $page['@odata.nextLink']
+    }
+}
+
+# Adds an assignment for each wanted group the item has no assignment for yet
+# (include or exclude). Each one is created on its own, so assignments an
+# engineer has added or changed are never touched. Returns the number added.
+function Add-MissingAssignment {
+    param([string]$AssignmentsUri, [hashtable[]]$Wanted = @())
+    $assignedGroupIds = @(Get-GraphCollection -Uri $AssignmentsUri | ForEach-Object { $_['target']['groupId'] })
+    $added = 0
+    foreach ($assignment in $Wanted) {
+        if ($assignment.target.groupId -in $assignedGroupIds) { continue }
+        $null = Invoke-MgGraphRequest -Uri $AssignmentsUri -Method POST -Body ($assignment | ConvertTo-Json -Depth 10) -ErrorAction Stop
+        $added++
+    }
+    return $added
 }
 
 function New-WAUStoreApp {
@@ -858,6 +884,7 @@ function Start-WAUDeployment {
         AppDeployed = $false
         ConfigDeployed = $false
         Errors = @()
+        Warnings = @()
     }
 
     # Import ADMX
@@ -885,6 +912,23 @@ function Start-WAUDeployment {
     if ($prereqResult.ExistingApp) {
         Write-Host "     Already exists (skipped)" -ForegroundColor Yellow
         $results.AppDeployed = $true
+        # Only this script's own Store app gets a missing assignment added; a WAU
+        # app someone uploaded another way is left exactly as it is
+        if ($prereqResult.GroupId -and $prereqResult.ExistingApp.displayName -eq $WAUStoreApp.Name) {
+            try {
+                $wanted = @(@{
+                        '@odata.type' = '#microsoft.graph.mobileAppAssignment'
+                        target        = @{ '@odata.type' = '#microsoft.graph.groupAssignmentTarget'; groupId = $prereqResult.GroupId }
+                        intent        = 'required'
+                    })
+                $added = Add-MissingAssignment -AssignmentsUri "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/$($prereqResult.ExistingApp.id)/assignments" -Wanted $wanted
+                if ($added -gt 0) { Write-Host "     Added the missing $TargetGroup assignment (Required)" -ForegroundColor Green }
+            }
+            catch {
+                Write-Host "     Could not check the app's assignments: $($_.Exception.Message)" -ForegroundColor Yellow
+                $results.Warnings += "App assignments not checked: $($_.Exception.Message)"
+            }
+        }
     }
     else {
         $appResult = New-WAUStoreApp -GroupId $prereqResult.GroupId
@@ -903,6 +947,20 @@ function Start-WAUDeployment {
     if ($prereqResult.ExistingConfig) {
         Write-Host "     Already exists (skipped)" -ForegroundColor Yellow
         $results.ConfigDeployed = $true
+        if ($prereqResult.GroupId -and $prereqResult.ExistingConfig['IsAdminTemplate']) {
+            try {
+                $wanted = @(@{
+                        '@odata.type' = '#microsoft.graph.groupPolicyConfigurationAssignment'
+                        target        = @{ '@odata.type' = '#microsoft.graph.groupAssignmentTarget'; groupId = $prereqResult.GroupId }
+                    })
+                $added = Add-MissingAssignment -AssignmentsUri "https://graph.microsoft.com/beta/deviceManagement/groupPolicyConfigurations/$($prereqResult.ExistingConfig.id)/assignments" -Wanted $wanted
+                if ($added -gt 0) { Write-Host "     Added the missing $TargetGroup assignment" -ForegroundColor Green }
+            }
+            catch {
+                Write-Host "     Could not check the policy's assignments: $($_.Exception.Message)" -ForegroundColor Yellow
+                $results.Warnings += "Config assignments not checked: $($_.Exception.Message)"
+            }
+        }
     }
     elseif (!$results.AdmxId) {
         Write-Host "     Skipped - ADMX import required first" -ForegroundColor Yellow
@@ -929,6 +987,12 @@ function Start-WAUDeployment {
     Write-Host "  WAU Store App:        $(if ($results.AppDeployed) { 'Deployed' } else { 'Failed' })" -ForegroundColor $(if ($results.AppDeployed) { "Green" } else { "Red" })
     Write-Host "  Configuration Policy: $(if ($results.ConfigDeployed) { 'Deployed' } else { 'Failed' })" -ForegroundColor $(if ($results.ConfigDeployed) { "Green" } else { "Red" })
     Write-Host ""
+
+    if ($results.Warnings.Count -gt 0) {
+        Write-Host "  Warnings:" -ForegroundColor Yellow
+        foreach ($line in $results.Warnings) { Write-Host "    - $line" -ForegroundColor Yellow }
+        Write-Host ""
+    }
 
     if ($results.Errors.Count -gt 0) {
         Write-Host "  Errors:" -ForegroundColor Red
@@ -975,6 +1039,7 @@ function Start-WAUDeployment {
             AppDeployed    = $results.AppDeployed
             ConfigDeployed = $results.ConfigDeployed
             Errors         = @($results.Errors)
+            Warnings       = @($results.Warnings)
         } | ConvertTo-Json -Depth 5 | Set-Content -Path $ResultPath -Encoding UTF8
         Write-Host "  Results written to $ResultPath" -ForegroundColor Gray
     }

@@ -398,6 +398,31 @@ function Update-PolicyDynamicValues {
     return $policyJson | ConvertFrom-Json -AsHashtable
 }
 
+# Every item from a Graph list call, following @odata.nextLink past the first page
+function Get-GraphCollection {
+    param([string]$Uri)
+    while ($Uri) {
+        $page = Invoke-MgGraphRequest -Uri $Uri -Method GET -ErrorAction Stop
+        foreach ($item in @($page['value'])) { $item }
+        $Uri = $page['@odata.nextLink']
+    }
+}
+
+# Adds an assignment for each wanted group the item has no assignment for yet
+# (include or exclude). Each one is created on its own, so assignments an
+# engineer has added or changed are never touched. Returns the number added.
+function Add-MissingAssignment {
+    param([string]$AssignmentsUri, [hashtable[]]$Wanted = @())
+    $assignedGroupIds = @(Get-GraphCollection -Uri $AssignmentsUri | ForEach-Object { $_['target']['groupId'] })
+    $added = 0
+    foreach ($assignment in $Wanted) {
+        if ($assignment.target.groupId -in $assignedGroupIds) { continue }
+        $null = Invoke-MgGraphRequest -Uri $AssignmentsUri -Method POST -Body ($assignment | ConvertTo-Json -Depth 10) -ErrorAction Stop
+        $added++
+    }
+    return $added
+}
+
 function New-ConfigurationPolicyItem {
     param(
         [hashtable]$PolicyDefinition,
@@ -410,12 +435,27 @@ function New-ConfigurationPolicyItem {
 
     try {
         # Check if policy exists
-        $existingPolicies = Invoke-MgGraphRequest -Uri "https://graph.microsoft.com/beta/deviceManagement/configurationPolicies" -Method GET
-        $existingPolicy = $existingPolicies.value | Where-Object { $_.name -eq $policyName }
+        $existingPolicy = Get-GraphCollection -Uri "https://graph.microsoft.com/beta/deviceManagement/configurationPolicies" |
+            Where-Object { $_.name -eq $policyName } | Select-Object -First 1
 
         if ($existingPolicy) {
-            Write-Host "     Already exists (skipped)" -ForegroundColor Yellow
-            return @{ Success = $true; Skipped = $true; Policy = $existingPolicy }
+            Write-Host "     Already exists (settings left as they are)" -ForegroundColor Yellow
+            # Add any expected group the policy is not assigned to yet;
+            # existing assignments are never moved or removed
+            $added = 0
+            $warning = ''
+            try {
+                $wanted = @(@($PolicyAssignments[$policyName]) | Where-Object { $_ -and $GroupCache[$_] } | ForEach-Object {
+                        @{ target = @{ '@odata.type' = '#microsoft.graph.groupAssignmentTarget'; groupId = $GroupCache[$_] } }
+                    })
+                $added = Add-MissingAssignment -AssignmentsUri "https://graph.microsoft.com/beta/deviceManagement/configurationPolicies('$($existingPolicy.id)')/assignments" -Wanted $wanted
+                if ($added -gt 0) { Write-Host "     Added $added missing group assignment(s)" -ForegroundColor Green }
+            }
+            catch {
+                Write-Host "     Could not check assignments: $($_.Exception.Message)" -ForegroundColor Yellow
+                $warning = "assignments not checked: $($_.Exception.Message)"
+            }
+            return @{ Success = $true; Skipped = $true; Policy = $existingPolicy; AssignmentsAdded = $added; Warning = $warning }
         }
 
         # Update dynamic values
@@ -567,6 +607,8 @@ function Start-ConfigurationPolicyCreation {
     $results = @{
         Created = @()
         Skipped = @()
+        AssignmentsAdded = @()
+        Warnings = @()
         Failed = @()
     }
 
@@ -578,6 +620,8 @@ function Start-ConfigurationPolicyCreation {
         if ($result.Success) {
             if ($result.Skipped) {
                 $results.Skipped += $policy.name
+                if ($result['AssignmentsAdded']) { $results.AssignmentsAdded += "$($policy.name) ($($result['AssignmentsAdded']) group(s))" }
+                if ($result['Warning']) { $results.Warnings += "$($policy.name) - $($result['Warning'])" }
             }
             else {
                 $results.Created += $policy.name
@@ -598,9 +642,21 @@ function Start-ConfigurationPolicyCreation {
     Write-Host ""
 
     Write-Host "  Created: $($results.Created.Count)" -ForegroundColor Green
-    Write-Host "  Skipped (existing): $($results.Skipped.Count)" -ForegroundColor Yellow
+    Write-Host "  Already existed: $($results.Skipped.Count)" -ForegroundColor Yellow
     Write-Host "  Failed: $($results.Failed.Count)" -ForegroundColor $(if ($results.Failed.Count -gt 0) { "Red" } else { "Green" })
     Write-Host ""
+
+    if ($results.AssignmentsAdded.Count -gt 0) {
+        Write-Host "  Missing group assignments added:" -ForegroundColor Green
+        foreach ($line in $results.AssignmentsAdded) { Write-Host "    - $line" -ForegroundColor White }
+        Write-Host ""
+    }
+
+    if ($results.Warnings.Count -gt 0) {
+        Write-Host "  Warnings (check these in the Intune admin center):" -ForegroundColor Yellow
+        foreach ($line in $results.Warnings) { Write-Host "    - $line" -ForegroundColor Yellow }
+        Write-Host ""
+    }
 
     if ($results.Failed.Count -gt 0) {
         Write-Host "  Failed Policies:" -ForegroundColor Red
@@ -639,6 +695,8 @@ function Start-ConfigurationPolicyCreation {
             Success = ($results.Failed.Count -eq 0)
             Created = @($results.Created)
             Skipped = @($results.Skipped)
+            AssignmentsAdded = @($results.AssignmentsAdded)
+            Warnings = @($results.Warnings)
             Failed  = @($results.Failed)
         } | ConvertTo-Json -Depth 5 | Set-Content -Path $ResultPath -Encoding UTF8
         Write-Host "  Results written to $ResultPath" -ForegroundColor Gray
