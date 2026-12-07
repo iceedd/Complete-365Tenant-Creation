@@ -69,11 +69,13 @@ $RequiredGraphScopes = @(
     "RoleManagement.Read.Directory"
 )
 
-# Purview role IDs (built-in Azure AD roles)
+# Entra built-in roles that can manage retention policies (template IDs from
+# Microsoft's built-in roles reference). Records Management is a Purview role
+# group, not an Entra role, so it cannot be checked here.
 $PurviewRoles = @{
     "Compliance Administrator" = "17315797-102d-40b4-93e0-432062caca18"
     "Compliance Data Administrator" = "e6d1a23a-da11-4be4-9570-befc86d067a7"
-    "Records Management" = "eb1d8c34-ebf8-43b5-b03b-e83f52531794"
+    "Global Administrator" = "62e90394-69f5-4237-9190-012177145e10"
 }
 
 # ============================================================================
@@ -215,65 +217,45 @@ function Test-Prerequisites {
 function Test-PurviewRole {
     param([string]$UserEmail)
 
+    # Invoke-MgGraphRequest only: it is in Microsoft.Graph.Authentication, which
+    # this script already loads (Get-MgUser and the role cmdlets are not)
     try {
-        # Get user ID
-        $user = Get-MgUser -Filter "userPrincipalName eq '$UserEmail'" -ErrorAction Stop
-
-        if (!$user) {
-            Write-Host "   Could not find user: $UserEmail" -ForegroundColor Red
-            return @{ Success = $false }
+        $user = Invoke-MgGraphRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/users/$([uri]::EscapeDataString($UserEmail))?`$select=id" -ErrorAction Stop
+        $uri = "https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments?`$filter=principalId eq '$($user['id'])'"
+        $heldRoleIds = @()
+        while ($uri) {
+            $page = Invoke-MgGraphRequest -Method GET -Uri $uri -ErrorAction Stop
+            $heldRoleIds += @($page['value'] | ForEach-Object { $_['roleDefinitionId'] })
+            $uri = $page['@odata.nextLink']
         }
 
-        # Check each Purview role
         foreach ($roleName in $PurviewRoles.Keys) {
-            $roleId = $PurviewRoles[$roleName]
-
-            try {
-                $roleAssignments = Get-MgRoleManagementDirectoryRoleAssignment -Filter "principalId eq '$($user.Id)' and roleDefinitionId eq '$roleId'" -ErrorAction SilentlyContinue
-
-                if ($roleAssignments) {
-                    Write-Host "   User has '$roleName' role" -ForegroundColor Green
-                    return @{ Success = $true; RoleName = $roleName }
-                }
-            }
-            catch {
-                # Continue checking other roles
+            if ($PurviewRoles[$roleName] -in $heldRoleIds) {
+                Write-Host "   User has '$roleName' role" -ForegroundColor Green
+                return @{ Success = $true; RoleName = $roleName }
             }
         }
 
-        # Also check Global Admin
-        $globalAdminId = "62e90394-69f5-4237-9190-012177145e10"
-        $globalAdminAssignment = Get-MgRoleManagementDirectoryRoleAssignment -Filter "principalId eq '$($user.Id)' and roleDefinitionId eq '$globalAdminId'" -ErrorAction SilentlyContinue
-
-        if ($globalAdminAssignment) {
-            Write-Host "   User has Global Administrator role" -ForegroundColor Green
-            return @{ Success = $true; RoleName = "Global Administrator" }
-        }
-
-        # No required role found
-        Write-Host "   Missing required Purview role!" -ForegroundColor Red
+        Write-Host "   No role found that can manage retention policies" -ForegroundColor Red
         Write-Host ""
-        Write-Host "   To manage retention policies, you need one of these roles:" -ForegroundColor Yellow
-        Write-Host "     - Compliance Administrator" -ForegroundColor Gray
-        Write-Host "     - Compliance Data Administrator" -ForegroundColor Gray
-        Write-Host "     - Records Management" -ForegroundColor Gray
-        Write-Host "     - Global Administrator" -ForegroundColor Gray
-        Write-Host ""
-        Write-Host "   To assign a role:" -ForegroundColor Yellow
-        Write-Host "   1. Go to Microsoft Entra admin center" -ForegroundColor Gray
-        Write-Host "   2. Navigate to Roles and administrators" -ForegroundColor Gray
-        Write-Host "   3. Search for 'Compliance Administrator'" -ForegroundColor Gray
-        Write-Host "   4. Add your account as a member" -ForegroundColor Gray
-        Write-Host "   5. Wait 5-10 minutes for role to propagate" -ForegroundColor Gray
-        Write-Host ""
-
-        return @{ Success = $false; MissingRole = $true }
+        Write-Host "   One of these Entra roles is needed:" -ForegroundColor Yellow
+        foreach ($roleName in $PurviewRoles.Keys) { Write-Host "     - $roleName" -ForegroundColor Gray }
+        Write-Host "   To assign one: Microsoft Entra admin center > Roles and administrators," -ForegroundColor Gray
+        Write-Host "   add your account, then wait 5-10 minutes for it to take effect." -ForegroundColor Gray
     }
     catch {
-        Write-Host "   Error checking roles: $($_.Exception.Message)" -ForegroundColor Red
-        Write-Host "   Proceeding anyway - connection may still work" -ForegroundColor Yellow
-        return @{ Success = $true; RoleName = "Unknown (proceeding)" }
+        Write-Host "   Could not check your roles: $($_.Exception.Message)" -ForegroundColor Red
     }
+
+    # Only direct Entra role assignments are visible here
+    Write-Host ""
+    Write-Host "   Not checked: roles given through a group, or a Purview role group" -ForegroundColor Yellow
+    Write-Host "   such as Records Management." -ForegroundColor Yellow
+    $answer = Read-Host "   Continue anyway? (Y/N)"
+    if ($answer -like "Y*") {
+        return @{ Success = $true; RoleName = "Not confirmed (engineer chose to continue)" }
+    }
+    return @{ Success = $false; MissingRole = $true }
 }
 
 function Connect-SecurityCompliance {
@@ -389,13 +371,39 @@ function New-RetentionPolicyWithRule {
     param([hashtable]$PolicyConfig)
 
     $policyName = $PolicyConfig.Name
+    $newRule = {
+        $null = New-RetentionComplianceRule `
+            -Name $PolicyConfig.RuleName `
+            -Policy $policyName `
+            -RetentionDuration $PolicyConfig.RetentionDays `
+            -RetentionComplianceAction $PolicyConfig.Action `
+            -Comment $PolicyConfig.RuleComment `
+            -ErrorAction Stop
+    }
 
     try {
         # Check if policy already exists
         $existingPolicy = Get-RetentionCompliancePolicy -Identity $policyName -ErrorAction SilentlyContinue
 
         if ($existingPolicy) {
-            Write-Host "     Already exists (skipped)" -ForegroundColor Yellow
+            # A policy without its rule retains nothing (e.g. an earlier run
+            # created the policy and then failed on the rule), so add it
+            if (@(Get-RetentionComplianceRule -Policy $policyName -ErrorAction Stop).Count -eq 0) {
+                Write-Host "     Already exists but has no retention rule - adding it..." -ForegroundColor Yellow
+                try {
+                    & $newRule
+                    Write-Host "     Retention rule added" -ForegroundColor Green
+                }
+                catch {
+                    # A rule made moments ago can be slow to show up under -Policy;
+                    # if it exists by name, nothing is missing
+                    if (!(Get-RetentionComplianceRule -Identity $PolicyConfig.RuleName -ErrorAction SilentlyContinue)) { throw }
+                    Write-Host "     Retention rule already present" -ForegroundColor Yellow
+                }
+            }
+            else {
+                Write-Host "     Already exists (skipped)" -ForegroundColor Yellow
+            }
             return @{ Success = $true; Skipped = $true; Policy = $existingPolicy }
         }
 
@@ -411,13 +419,7 @@ function New-RetentionPolicyWithRule {
 
         # Create the retention rule
         Write-Host "     Creating retention rule..." -ForegroundColor Gray
-        $null = New-RetentionComplianceRule `
-            -Name $PolicyConfig.RuleName `
-            -Policy $policyName `
-            -RetentionDuration $PolicyConfig.RetentionDays `
-            -RetentionComplianceAction $PolicyConfig.Action `
-            -Comment $PolicyConfig.RuleComment `
-            -ErrorAction Stop
+        & $newRule
 
         Write-Host "     Created successfully" -ForegroundColor Green
         return @{ Success = $true; Skipped = $false; Policy = $policy }

@@ -219,10 +219,11 @@ function New-DistributionListInteractive {
     $alias = Read-Host "  Alias (press Enter for '$suggestedAlias')"
     if ([string]::IsNullOrWhiteSpace($alias)) { $alias = $suggestedAlias }
 
-    # Check if exists
-    if (Test-GroupExists $alias) {
-        Write-Host "  A group with this alias already exists" -ForegroundColor Red
-        return $null
+    # Ask again rather than ending the session when the alias is taken
+    while (Test-GroupExists $alias) {
+        Write-Host "  A group with alias '$alias' already exists" -ForegroundColor Red
+        $alias = Read-Host "  Enter a different alias (or press Enter to cancel)"
+        if ([string]::IsNullOrWhiteSpace($alias)) { return $null }
     }
 
     # Get description

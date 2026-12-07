@@ -4,7 +4,7 @@
 .SYNOPSIS
     Creates comprehensive Intune configuration policies
 .DESCRIPTION
-    Creates 18 production-ready configuration policies using exported settings data.
+    Creates 19 production-ready configuration policies using exported settings data.
     Includes preview mode and automatic group assignment.
 .AUTHOR
     BITS

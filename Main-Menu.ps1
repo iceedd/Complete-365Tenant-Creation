@@ -1854,7 +1854,7 @@ function Show-EntraMenu {
                     # Write to a temp file and run in a separate pwsh process.
                     # This avoids scope/function collisions and module-removal side-effects
                     # in the parent menu session.
-                    $tempScript = [System.IO.Path]::GetTempFileName() -replace '\.tmp$', '.ps1'
+                    $tempScript = Join-Path ([System.IO.Path]::GetTempPath()) "$([guid]::NewGuid()).ps1"  # GetTempFileName() would leave an empty .tmp behind
                     try {
                         $Global:ScriptCache[$provKey] | Set-Content -Path $tempScript -Encoding UTF8
                         Write-Host "🚀 Launching User Provisioning Tool..." -ForegroundColor Cyan

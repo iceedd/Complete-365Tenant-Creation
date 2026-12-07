@@ -7,7 +7,7 @@
     1. Imports WAU ADMX/ADML files to Intune
     2. Creates Administrative Templates configuration policy (using imported ADMX)
     3. Deploys WAU app from Microsoft Store (new)
-    Includes blacklist for Microsoft apps that should be managed separately.
+    Lists the Microsoft apps to add to its blacklist by hand (the script does not fill the list).
 .AUTHOR
     BITS
 .VERSION
@@ -441,7 +441,7 @@ function Show-WAUPreview {
     Write-Host "       Bypass List for Users: Disabled (enforce blacklist)" -ForegroundColor Gray
     Write-Host "       List Mode:            Blacklist (update all except exclusions)" -ForegroundColor Gray
     Write-Host ""
-    Write-Host "     Blacklisted Apps (managed separately):" -ForegroundColor Cyan
+    Write-Host "     Apps to add to the Application List by hand afterwards (not set by this script):" -ForegroundColor Cyan
     foreach ($app in $WAUConfig.BlackList) {
         Write-Host "       - $app" -ForegroundColor Gray
     }
@@ -688,6 +688,7 @@ function New-WAUConfigPolicy {
         # Step 2: Get WAU policy definitions from imported ADMX
         Write-Host "     Retrieving policy definitions from imported ADMX..." -ForegroundColor Gray
         $definitions = Get-WAUPolicyDefinitions -AdmxId $AdmxId
+        $settingsConfigured = 0
 
         if (!$definitions -or $definitions.Count -eq 0) {
             Write-Host "     Warning: Could not retrieve ADMX definitions automatically" -ForegroundColor Yellow
@@ -698,7 +699,6 @@ function New-WAUConfigPolicy {
             Write-Host "     Found $($definitions.Count) WAU policy definitions" -ForegroundColor Green
 
             # Step 3: Configure each setting based on policy name matching
-            $settingsConfigured = 0
 
             # Map our config to policy display names
             # Toggle = simple enabled/disabled, Text = requires presentationValues with a string value
@@ -766,7 +766,9 @@ function New-WAUConfigPolicy {
             # Step 4: Enable the Application List policy (values added manually in Intune)
             Write-Host "     Enabling Application List policy..." -ForegroundColor Gray
             try {
-                $listDef = $definitions | Where-Object { $_.displayName -like "*Application*List*" -or $_.displayName -eq "Application List" } | Select-Object -First 1
+                # Exact name: a wildcard also matches "Bypass Application List for
+                # Users", which would let users skip the list
+                $listDef = $definitions | Where-Object { $_.displayName -eq "Application List" } | Select-Object -First 1
 
                 if ($listDef) {
                     # Just enable the policy - don't try to set values (API doesn't support ListBox values properly)
@@ -810,7 +812,7 @@ function New-WAUConfigPolicy {
             Write-Host "     Assigned to $TargetGroup" -ForegroundColor Green
         }
 
-        return @{ Success = $true; Policy = $newConfig }
+        return @{ Success = $true; Policy = $newConfig; SettingsConfigured = $settingsConfigured }
     }
     catch {
         Write-Host "     Failed: $($_.Exception.Message)" -ForegroundColor Red
@@ -883,6 +885,7 @@ function Start-WAUDeployment {
         AdmxId = $null
         AppDeployed = $false
         ConfigDeployed = $false
+        SettingsConfigured = $null
         Errors = @()
         Warnings = @()
     }
@@ -970,6 +973,7 @@ function Start-WAUDeployment {
         $configResult = New-WAUConfigPolicy -GroupId $prereqResult.GroupId -AdmxId $results.AdmxId
         if ($configResult.Success) {
             $results.ConfigDeployed = $true
+            $results.SettingsConfigured = $configResult.SettingsConfigured
         }
         else {
             $results.Errors += "Config: $($configResult.Error)"
@@ -1002,7 +1006,13 @@ function Start-WAUDeployment {
         Write-Host ""
     }
 
-    Write-Host "  Settings Auto-Configured (12 of 12):" -ForegroundColor Green
+    if ($null -ne $results.SettingsConfigured) {
+        $allSet = $results.SettingsConfigured -eq 12
+        Write-Host "  Settings configured this run: $($results.SettingsConfigured) of 12$(if (!$allSet) { ' - set the rest by hand in Intune' })" -ForegroundColor $(if ($allSet) { "Green" } else { "Yellow" })
+    }
+    else {
+        Write-Host "  The existing WAU policy was left as it is. Its intended settings:" -ForegroundColor Yellow
+    }
     Write-Host "    Desktop Shortcut:      Disabled" -ForegroundColor Gray
     Write-Host "    Start Menu Shortcut:   Disabled" -ForegroundColor Gray
     Write-Host "    Updates at Logon:      Disabled" -ForegroundColor Gray
@@ -1011,9 +1021,9 @@ function Start-WAUDeployment {
     Write-Host "    Run on Metered:        Disabled" -ForegroundColor Gray
     Write-Host "    Use White List:        Disabled (blacklist mode)" -ForegroundColor Gray
     Write-Host "    Bypass List for Users: Disabled" -ForegroundColor Gray
-    Write-Host "    Notification Level:    SuccessOnly (ADMX default)" -ForegroundColor Gray
-    Write-Host "    Update Time:           12:00 (ADMX default)" -ForegroundColor Gray
-    Write-Host "    Update Frequency:      Daily (ADMX default)" -ForegroundColor Gray
+    Write-Host "    Notification Level:    SuccessOnly" -ForegroundColor Gray
+    Write-Host "    Update Time:           12:00" -ForegroundColor Gray
+    Write-Host "    Update Frequency:      Daily" -ForegroundColor Gray
     Write-Host "    Application List:      ENABLED (add apps below)" -ForegroundColor Gray
     Write-Host ""
 
@@ -1038,6 +1048,7 @@ function Start-WAUDeployment {
             AdmxId         = $results.AdmxId
             AppDeployed    = $results.AppDeployed
             ConfigDeployed = $results.ConfigDeployed
+            SettingsConfigured = $results.SettingsConfigured
             Errors         = @($results.Errors)
             Warnings       = @($results.Warnings)
         } | ConvertTo-Json -Depth 5 | Set-Content -Path $ResultPath -Encoding UTF8

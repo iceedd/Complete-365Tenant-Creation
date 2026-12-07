@@ -2,10 +2,10 @@
 
 <#
 .SYNOPSIS
-    Configures Entra ID password policies and SSPR
+    Configures Entra ID password expiration; guides SSPR setup
 .DESCRIPTION
-    Configures password expiration (never expire), SSPR settings,
-    and assigns SSPR to the SSPR Eligible Users group.
+    Sets password expiration to never expire and shows the manual steps
+    to turn on SSPR for the SSPR Eligible Users group.
 .AUTHOR
     BITS
 .VERSION
@@ -321,7 +321,7 @@ function Start-PasswordPolicies {
     Write-Host ("=" * 70) -ForegroundColor Cyan
     Write-Host "  PASSWORD POLICIES & SSPR" -ForegroundColor Cyan
     Write-Host ("=" * 70) -ForegroundColor Cyan
-    Write-Host "  Configures password expiration and self-service password reset" -ForegroundColor Gray
+    Write-Host "  Sets password expiration; shows the manual steps for self-service password reset" -ForegroundColor Gray
     Write-Host ""
 
     # Step 1: Prerequisites
@@ -352,7 +352,7 @@ function Start-PasswordPolicies {
     Write-Host "  Password Expiration:" -ForegroundColor Yellow
     Write-Host "    - Set to: Never expire (NIST 800-63B recommendation)" -ForegroundColor Gray
     Write-Host ""
-    Write-Host "  Self-Service Password Reset:" -ForegroundColor Yellow
+    Write-Host "  Self-Service Password Reset (manual - steps shown, not configured by the script):" -ForegroundColor Yellow
     Write-Host "    - Target group: SSPR Eligible Users" -ForegroundColor Gray
     Write-Host "    - Methods required: 2" -ForegroundColor Gray
     Write-Host "    - Allowed methods: Authenticator app, Phone" -ForegroundColor Gray
