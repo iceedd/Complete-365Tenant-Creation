@@ -9,6 +9,10 @@
 .AUTHOR
     BITS
 .VERSION
+    2.2 - Entra P1/P2 checked from licence service plans; a run log per
+          session in Documents\M365-Tenant-Baseline-Logs; report-only CA
+          policies count as done; Password Policies needs all four admin
+          accounts; unused shared-helper loader removed.
     2.1 - Fix Connect-SharePointOnline: import the SPO module with
           -UseWindowsPowerShell (it's Windows PowerShell-only) and install it
           via a real powershell.exe process rather than PS7's Install-Module,
@@ -23,7 +27,7 @@
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 # Script version — compared against GitHub on startup for self-update
-$Script:MenuVersion = "2.1"
+$Script:MenuVersion = "2.2"
 
 # Global Variables
 $Global:TenantConnection = $null
