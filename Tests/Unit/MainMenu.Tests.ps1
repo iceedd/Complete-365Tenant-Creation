@@ -138,6 +138,16 @@ Describe 'Run log' {
     }
 }
 
+Describe 'Menu script paths' {
+    It 'every script the menu offers exists in the repo (the menu pulls it by this path)' {
+        $repoRoot = Split-Path $menuPath
+        $paths = @([regex]::Matches((Get-Content $menuPath -Raw), 'Invoke-GitHubScript -ScriptPath "([^"]+)"') |
+                ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+        $paths.Count | Should -BeGreaterThan 20
+        @($paths | Where-Object { -not (Test-Path (Join-Path $repoRoot $_) -PathType Leaf) }) | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Completion checks' {
     BeforeAll {
         function Get-MgIdentityConditionalAccessPolicy { param([switch]$All, $ErrorAction) }

@@ -40,6 +40,7 @@ on:
           - site-groups
           - permission-groups
           - external-sharing
+          - main-menu
   schedule:
     - cron: '0 3 * * 1' # Mondays 03:00 UTC
 
@@ -1354,6 +1355,69 @@ jobs:
             -TenantDomain $env:M365_TENANT_DOMAIN `
             -AppId $env:M365_APP_ID `
             -CertificateThumbprint $env:CERT_THUMBPRINT
+
+      - name: Remove auth certificate
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:CERT_THUMBPRINT) {
+            Remove-Item "Cert:\CurrentUser\My\$env:CERT_THUMBPRINT" -ErrorAction SilentlyContinue
+          }
+
+  e2e-main-menu:
+    name: Main-Menu end-to-end
+    runs-on: windows-latest
+    timeout-minutes: 20
+    # Last in the chain: it snapshots the tenant before and after driving the
+    # menu and fails on any new or changed object, so no other job may be
+    # changing the tenant at the same time.
+    needs: e2e-external-sharing
+    if: |
+      always() &&
+      (needs.e2e-external-sharing.result == 'success' || needs.e2e-external-sharing.result == 'skipped') &&
+      (github.event_name != 'workflow_dispatch' || inputs.only_job == 'all' || inputs.only_job == 'main-menu')
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install modules
+        shell: pwsh
+        run: |
+          if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) { Register-PSRepository -Default }
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module Microsoft.Graph.Authentication -Force -Scope CurrentUser
+          Install-Module Microsoft.Graph.Groups -Force -Scope CurrentUser
+          Install-Module Microsoft.Graph.Users -Force -Scope CurrentUser
+          Install-Module Microsoft.Graph.Identity.SignIns -Force -Scope CurrentUser
+          Install-Module Microsoft.Graph.Identity.DirectoryManagement -Force -Scope CurrentUser
+
+      - name: Import auth certificate
+        shell: pwsh
+        env:
+          M365_PFX_BASE64: ${{ secrets.M365_PFX_BASE64 }}
+          M365_PFX_PASSWORD: ${{ secrets.M365_PFX_PASSWORD }}
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'e2e.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:M365_PFX_BASE64))
+          $pwd = ConvertTo-SecureString $env:M365_PFX_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $pwd
+          Remove-Item $pfxPath -Force
+          "CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run Main-Menu E2E test
+        shell: pwsh
+        env:
+          M365_TENANT_ID: ${{ secrets.M365_TENANT_ID }}
+          M365_APP_ID: ${{ secrets.M365_APP_ID }}
+        # The menu pulls each script from GitHub; -Ref points it at this exact commit
+        run: |
+          ./Tests/E2E/Invoke-MainMenuE2E.ps1 `
+            -TenantId $env:M365_TENANT_ID `
+            -AppId $env:M365_APP_ID `
+            -CertificateThumbprint $env:CERT_THUMBPRINT `
+            -Ref $env:GITHUB_SHA `
+            -Repo $env:GITHUB_REPOSITORY
 
       - name: Remove auth certificate
         if: always()
