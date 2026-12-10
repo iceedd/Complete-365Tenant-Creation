@@ -19,3 +19,7 @@ Thumbs.db
 *.pfx
 *.key
 secrets.ps1
+
+# Claude Code files — local only
+CLAUDE.md
+.claude/
